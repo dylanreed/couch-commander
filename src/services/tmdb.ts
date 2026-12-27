@@ -4,6 +4,7 @@
 import { gunzipSync, constants as zlibConstants } from 'zlib';
 
 const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
+const TMDB_TIMEOUT_MS = 10_000;
 
 // Some TMDB CDN cache entries serve gzipped bytes that Node's fetch fails
 // to auto-decompress (the Content-Encoding header is set but the body
@@ -11,7 +12,7 @@ const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
 // gunzip when needed. Falls back to .json() for mocked Response shims
 // in tests that don't implement arrayBuffer().
 async function tmdbFetchJSON<T>(url: string): Promise<T> {
-  const response = await fetch(url);
+  const response = await fetch(url, { signal: AbortSignal.timeout(TMDB_TIMEOUT_MS) });
   if (!response.ok) {
     throw new Error(`TMDB API error: ${response.status}`);
   }
@@ -89,6 +90,7 @@ interface TMDBShowDetails {
   episode_run_time: number[];
   status: string;
   first_air_date: string;
+  seasons?: { season_number: number; episode_count: number }[];
 }
 
 interface TMDBSeasonDetails {
@@ -166,6 +168,35 @@ export async function getShowDetails(tmdbId: number): Promise<ShowDetails> {
     episodeRuntime: avgRuntime,
     status: data.status,
     firstAirDate: data.first_air_date,
+  };
+}
+
+export interface ShowSeasons {
+  status: string;
+  totalSeasons: number;
+  totalEpisodes: number;
+  seasonCounts: Record<number, number>;
+}
+
+// Episode count of each regular season. Specials (season 0) and seasons that
+// have no episodes yet are left out.
+export async function getShowSeasons(tmdbId: number): Promise<ShowSeasons> {
+  const apiKey = getApiKey();
+  const url = `${TMDB_BASE_URL}/tv/${tmdbId}?api_key=${apiKey}`;
+
+  const data = await tmdbFetchJSON<TMDBShowDetails>(url);
+
+  const seasonCounts: Record<number, number> = {};
+  for (const season of data.seasons ?? []) {
+    if (season.season_number > 0 && season.episode_count > 0) {
+      seasonCounts[season.season_number] = season.episode_count;
+    }
+  }
+  return {
+    status: data.status,
+    totalSeasons: data.number_of_seasons,
+    totalEpisodes: data.number_of_episodes,
+    seasonCounts,
   };
 }
 

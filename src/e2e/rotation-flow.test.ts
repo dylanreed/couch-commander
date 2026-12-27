@@ -6,10 +6,11 @@ import request from 'supertest';
 import app from '../index';
 import { prisma } from '../lib/db';
 import { generateSchedule, getScheduleForDay, clearSchedule } from '../services/scheduler';
+import { seasonData } from './fixtures';
 
 async function seedShow(tmdbId: number, title: string, totalEpisodes = 50, entryStatus = 'watching') {
   const show = await prisma.show.create({
-    data: { tmdbId, title, genres: '[]', totalSeasons: 1, totalEpisodes, episodeRuntime: 30, status: 'Ended' },
+    data: { tmdbId, title, genres: '[]', totalSeasons: 1, totalEpisodes, ...seasonData({ 1: totalEpisodes }), episodeRuntime: 30, status: 'Ended' },
   });
   const entry = await prisma.watchlistEntry.create({ data: { showId: show.id, status: entryStatus } });
   return { show, entry };
@@ -66,7 +67,13 @@ describe('rotation flow', () => {
 
     const members = await prisma.rotationMember.findMany({ where: { rotationGroupId: groupId } });
     const magMember = members.find(m => m.watchlistEntryId === mag.entry.id);
-    expect(magMember!.finished).toBe(true);
+    expect(magMember!.finished).toBe(false);
+
+    // Watching MAG's only episode is what drops it from the rotation.
+    const magEpisode = sundays[2]!.episodes[0];
+    await request(app).post('/api/checkin').type('form').send({ [`ep_${magEpisode.id}`]: 'watched' });
+    const dropped = await prisma.rotationMember.findUnique({ where: { id: magMember!.id } });
+    expect(dropped!.finished).toBe(true);
   });
 
   it('schedules rotation members whose watchlist entry is queued (not yet promoted to watching)', async () => {

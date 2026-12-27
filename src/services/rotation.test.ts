@@ -4,6 +4,7 @@
 import { describe, it, expect, beforeEach, afterAll } from 'vitest';
 import { prisma } from '../lib/db';
 import { pickNextMember, markFinishedIfNoEpisodesLeft } from './rotation';
+import { seasonData } from '../e2e/fixtures';
 
 async function makeShow(tmdbId: number, totalEpisodes: number) {
   return prisma.show.create({
@@ -13,6 +14,7 @@ async function makeShow(tmdbId: number, totalEpisodes: number) {
       genres: '[]',
       totalSeasons: 1,
       totalEpisodes,
+      ...seasonData({ 1: totalEpisodes }),
       episodeRuntime: 45,
       status: 'Ended',
     },

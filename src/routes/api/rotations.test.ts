@@ -5,10 +5,11 @@ import { describe, it, expect, beforeEach, afterAll } from 'vitest';
 import request from 'supertest';
 import app from '../../index';
 import { prisma } from '../../lib/db';
+import { seasonData } from '../../e2e/fixtures';
 
 async function makeShowAndEntry(tmdbId: number) {
   const show = await prisma.show.create({
-    data: { tmdbId, title: `S${tmdbId}`, genres: '[]', totalSeasons: 1, totalEpisodes: 10, episodeRuntime: 30, status: 'Ended' },
+    data: { tmdbId, title: `S${tmdbId}`, genres: '[]', totalSeasons: 1, totalEpisodes: 10, ...seasonData({ 1: 10 }), episodeRuntime: 30, status: 'Ended' },
   });
   const entry = await prisma.watchlistEntry.create({ data: { showId: show.id, status: 'watching' } });
   return { show, entry };

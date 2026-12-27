@@ -16,6 +16,7 @@ import {
 import { cacheShow } from './showCache';
 import { updateSettings } from './settings';
 import * as tmdb from './tmdb';
+import { seasonData } from '../e2e/fixtures';
 
 vi.mock('./tmdb', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./tmdb')>();
@@ -169,6 +170,7 @@ describe('Watchlist Service', () => {
           genres: '["Drama"]',
           totalSeasons: 2,
           totalEpisodes: 20,
+          ...seasonData({ 1: 10, 2: 10 }),
           episodeRuntime: 45,
           status: 'Returning Series',
         },
@@ -207,6 +209,7 @@ describe('Watchlist Service', () => {
           genres: '["Sci-Fi"]',
           totalSeasons: 1,
           totalEpisodes: 10,
+          ...seasonData({ 1: 10 }),
           episodeRuntime: 60,
           status: 'Returning Series',
         },
@@ -245,6 +248,7 @@ describe('Watchlist Service', () => {
           genres: '["Comedy"]',
           totalSeasons: 3,
           totalEpisodes: 30,
+          ...seasonData({ 1: 10, 2: 10, 3: 10 }),
           episodeRuntime: 30,
           status: 'Returning Series',
         },
@@ -362,6 +366,7 @@ describe('checkQueueAvailability', () => {
         genres: '["Drama"]',
         totalSeasons: 2,
         totalEpisodes: 20,
+        ...seasonData({ 1: 10, 2: 10 }),
         episodeRuntime: 45,
         status: 'Returning Series',
       },

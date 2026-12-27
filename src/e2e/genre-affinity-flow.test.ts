@@ -7,6 +7,7 @@ import request from 'supertest';
 import app from '../index';
 import { prisma } from '../lib/db';
 import { generateSchedule, getScheduleForDay, clearSchedule } from '../services/scheduler';
+import { seasonData } from './fixtures';
 
 describe('E2E: genre affinity', () => {
   beforeEach(async () => {
@@ -30,10 +31,10 @@ describe('E2E: genre affinity', () => {
   it('set theme -> bulk promote -> regen -> show lands on themed day', async () => {
     // Seed two queued shows of different genres.
     const comedyShow = await prisma.show.create({
-      data: { tmdbId: 1001, title: 'Comedy Hour', genres: JSON.stringify(['Comedy']), totalSeasons: 1, totalEpisodes: 20, episodeRuntime: 30, status: 'Ended' },
+      data: { tmdbId: 1001, title: 'Comedy Hour', genres: JSON.stringify(['Comedy']), totalSeasons: 1, totalEpisodes: 20, ...seasonData({ 1: 20 }), episodeRuntime: 30, status: 'Ended' },
     });
     const dramaShow = await prisma.show.create({
-      data: { tmdbId: 1002, title: 'Drama Hour', genres: JSON.stringify(['Drama']), totalSeasons: 1, totalEpisodes: 20, episodeRuntime: 30, status: 'Ended' },
+      data: { tmdbId: 1002, title: 'Drama Hour', genres: JSON.stringify(['Drama']), totalSeasons: 1, totalEpisodes: 20, ...seasonData({ 1: 20 }), episodeRuntime: 30, status: 'Ended' },
     });
     const comedyEntry = await prisma.watchlistEntry.create({ data: { showId: comedyShow.id, status: 'queued' } });
     const dramaEntry = await prisma.watchlistEntry.create({ data: { showId: dramaShow.id, status: 'queued' } });

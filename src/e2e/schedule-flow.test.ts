@@ -10,6 +10,7 @@ import { addToWatchlist, promoteFromQueue, finishShow } from '../services/watchl
 import { updateSettings } from '../services/settings';
 import { generateSchedule, getScheduleForDay, clearSchedule } from '../services/scheduler';
 import { assignShowToDay } from '../services/dayAssignment';
+import { seasonData } from './fixtures';
 
 describe('E2E: Schedule Flow', () => {
   beforeEach(async () => {
@@ -71,7 +72,7 @@ describe('E2E: Schedule Flow', () => {
 
     async function seed(tmdbId: number, title: string, runtime: number, dayOfWeek: number) {
       const show = await prisma.show.create({
-        data: { tmdbId, title, genres: '[]', totalSeasons: 1, totalEpisodes: 50, episodeRuntime: runtime, status: 'Ended' },
+        data: { tmdbId, title, genres: '[]', totalSeasons: 1, totalEpisodes: 50, ...seasonData({ 1: 50 }), episodeRuntime: runtime, status: 'Ended' },
       });
       const entry = await prisma.watchlistEntry.create({ data: { showId: show.id, status: 'watching' } });
       await prisma.showDayAssignment.create({ data: { watchlistEntryId: entry.id, dayOfWeek } });

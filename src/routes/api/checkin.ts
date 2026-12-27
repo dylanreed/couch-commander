@@ -1,35 +1,26 @@
 // ABOUTME: API route for daily check-in functionality.
-// ABOUTME: Marks episodes as watched/skipped and triggers schedule regeneration.
+// ABOUTME: Marks episodes as watched/skipped, moves shows forward and refreshes the schedule.
 
 import { Router } from 'express';
-import { prisma } from '../../lib/db';
-import { clearSchedule } from '../../services/scheduler';
+import { checkIn, type CheckinStatus } from '../../services/progress';
 
 const router = Router();
 
 router.post('/', async (req, res) => {
-  const updates: { id: number; status: string }[] = [];
+  const updates = new Map<number, CheckinStatus>();
 
   // Parse form data: ep_123=watched or ep_123=skipped
-  for (const [key, value] of Object.entries(req.body)) {
+  for (const [key, value] of Object.entries(req.body ?? {})) {
     if (key.startsWith('ep_')) {
       const id = Number(key.replace('ep_', ''));
-      updates.push({ id, status: value as string });
+      if (!Number.isInteger(id) || (value !== 'watched' && value !== 'skipped')) {
+        return res.status(400).json({ error: 'Each episode must be watched or skipped' });
+      }
+      updates.set(id, value);
     }
   }
 
-  // Update episode statuses
-  for (const update of updates) {
-    await prisma.scheduledEpisode.update({
-      where: { id: update.id },
-      data: { status: update.status },
-    });
-  }
-
-  // Regenerate schedule from today forward
-  await clearSchedule();
-
-  res.send('<div class="text-green-400 p-4">Check-in complete! Schedule updated.</div>');
+  res.render('partials/checkin-result', await checkIn(updates));
 });
 
 export default router;

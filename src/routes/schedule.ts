@@ -2,7 +2,8 @@
 // ABOUTME: Shows the weekly schedule with episode status.
 
 import { Router, Response } from 'express';
-import { generateSchedule, getScheduleForDay, shouldRegenerate } from '../services/scheduler';
+import { generateSchedule, getScheduleForDay, hasEpisodeToPlan, shouldRegenerate } from '../services/scheduler';
+import { createSeasonLookup } from '../services/episodes';
 import { getDayCapacity } from '../services/dayAssignment';
 import { prisma } from '../lib/db';
 
@@ -78,15 +79,16 @@ router.get('/', async (_req, res) => {
     });
 
     const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-    const overflowShows = watchingWithAssignments
-      .filter(entry =>
-        !scheduledShowIds.has(entry.showId) &&
-        entry.currentEpisode <= entry.show.totalEpisodes
-      )
-      .map(entry => ({
+    const lookup = createSeasonLookup();
+    const overflowShows = [];
+    for (const entry of watchingWithAssignments) {
+      if (scheduledShowIds.has(entry.showId)) continue;
+      if (!(await hasEpisodeToPlan(entry, lookup))) continue;
+      overflowShows.push({
         ...entry,
         assignedDayNames: entry.dayAssignments.map(a => dayNames[a.dayOfWeek]),
-      }));
+      });
+    }
 
     renderWithLayout(res, 'schedule', {
       title: 'Schedule',

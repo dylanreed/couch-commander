@@ -6,6 +6,14 @@ import { getSettings, getMinutesForDay } from './settings';
 import { isEpisodeAvailable } from './tmdb';
 import { pickNextMember } from './rotation';
 import { scoreDayForShow, getDayGenres } from './dayGenre';
+import {
+  createSeasonLookup,
+  episodeAfter,
+  resolvePosition,
+  type EpisodeRef,
+  type Position,
+  type SeasonLookup,
+} from './episodes';
 import type { ScheduleDay, ScheduledEpisode, Show, WatchlistEntry, RotationGroup } from '@prisma/client';
 
 export type ScheduleDayWithEpisodes = ScheduleDay & {
@@ -60,22 +68,48 @@ export async function getScheduleForDay(date: Date): Promise<ScheduleDayWithEpis
   });
 }
 
-export function generateSchedule(startDate: Date, days: number): Promise<void> {
+export function withScheduleLock<T>(work: () => Promise<T>): Promise<T> {
   // Queue behind any in-progress generation to avoid SQLite write conflicts
   const previous = scheduleLock;
   let resolve: () => void;
   scheduleLock = new Promise<void>((r) => { resolve = r; });
 
   return previous
-    .then(() => doGenerateSchedule(startDate, days))
+    .then(work)
     .finally(() => resolve!());
+}
+
+export function generateSchedule(startDate: Date, days: number): Promise<void> {
+  return withScheduleLock(() => doGenerateSchedule(startDate, days));
+}
+
+// Position of a saved entry. When the season counts are not known, only the
+// saved episode itself can be planned.
+async function savedPosition(entry: WatchlistEntry & { show: Show }, lookup: SeasonLookup): Promise<Position> {
+  const saved = { season: entry.currentSeason, episode: entry.currentEpisode };
+  const info = await lookup(entry.show);
+  return info ? resolvePosition(info.counts, saved) : { ...saved, atEnd: false };
+}
+
+async function positionAfter(show: Show, planned: EpisodeRef, lookup: SeasonLookup): Promise<Position> {
+  const info = await lookup(show);
+  return info ? episodeAfter(info.counts, planned) : { ...planned, atEnd: true };
+}
+
+// True when the entry has an episode that could be scheduled now.
+export async function hasEpisodeToPlan(entry: WatchlistEntry & { show: Show }, lookup: SeasonLookup): Promise<boolean> {
+  const position = await savedPosition(entry, lookup);
+  if (position.atEnd) return false;
+  if (entry.show.status !== 'Returning Series') return true;
+  return (await isEpisodeAvailable(entry.show.tmdbId, position.season, position.episode)).available;
 }
 
 async function doGenerateSchedule(startDate: Date, days: number): Promise<void> {
   const settings = await getSettings();
 
   // Track current position for each show across all days being generated
-  const positions = new Map<number, { season: number; episode: number }>();
+  const positions = new Map<number, Position>();
+  const lookup = createSeasonLookup();
 
   for (let i = 0; i < days; i++) {
     const currentDate = new Date(startDate);
@@ -84,6 +118,22 @@ async function doGenerateSchedule(startDate: Date, days: number): Promise<void> 
 
     const dayOfWeek = currentDate.getDay();
     const minutesForDay = await getMinutesForDay(currentDate);
+
+    // Create or update schedule day
+    const scheduleDay = await prisma.scheduleDay.upsert({
+      where: { date: currentDate },
+      update: { plannedMinutes: minutesForDay },
+      create: { date: currentDate, plannedMinutes: minutesForDay },
+    });
+
+    // Clear existing episodes for this day, but keep the record of what was watched
+    await prisma.scheduledEpisode.deleteMany({
+      where: { scheduleDayId: scheduleDay.id, status: { not: 'watched' } },
+    });
+    const watchedEpisodes = await prisma.scheduledEpisode.findMany({
+      where: { scheduleDayId: scheduleDay.id },
+    });
+    const watchedShowIds = new Set(watchedEpisodes.map((e) => e.showId));
 
     // Get shows assigned to this day of week with watching status
     const assignments = await prisma.showDayAssignment.findMany({
@@ -107,7 +157,9 @@ async function doGenerateSchedule(startDate: Date, days: number): Promise<void> 
     // is not consulted here (pickNextMember already filters inactive entries).
     const rotationAssignments: AssignmentWithEntry[] = [];
     for (const rda of rotationDayAssignments) {
-      const member = await pickNextMember(rda.rotationGroupId);
+      // The group's turn for this day is used up once its episode was watched
+      if (watchedEpisodes.some((e) => e.rotationGroupId === rda.rotationGroupId)) continue;
+      const member = await pickNextMember(rda.rotationGroupId, lookup, positions);
       if (!member) continue;
       const fullEntry = await prisma.watchlistEntry.findUnique({
         where: { id: member.watchlistEntryId },
@@ -130,33 +182,25 @@ async function doGenerateSchedule(startDate: Date, days: number): Promise<void> 
     for (const assignment of allAssignments) {
       const entry = assignment.watchlistEntry;
       if (!positions.has(entry.id)) {
-        positions.set(entry.id, {
-          season: entry.currentSeason,
-          episode: entry.currentEpisode,
-        });
+        positions.set(entry.id, await savedPosition(entry, lookup));
       }
     }
 
-    // Create or update schedule day
-    const scheduleDay = await prisma.scheduleDay.upsert({
-      where: { date: currentDate },
-      update: { plannedMinutes: minutesForDay },
-      create: { date: currentDate, plannedMinutes: minutesForDay },
-    });
-
-    // Clear existing episodes for this day
-    await prisma.scheduledEpisode.deleteMany({
-      where: { scheduleDayId: scheduleDay.id },
-    });
-
-    // Fill day with episodes from assigned shows
+    // Fill day with episodes from assigned shows, after the ones already watched
+    const slot: DaySlot = {
+      scheduleDayId: scheduleDay.id,
+      remainingMinutes: minutesForDay - watchedEpisodes.reduce((sum, e) => sum + e.runtime, 0),
+      order: watchedEpisodes.reduce((max, e) => Math.max(max, e.order), -1) + 1,
+    };
+    // Sequential mode allows one episode per show per day
+    const notWatchedToday = allAssignments.filter((a) => !watchedShowIds.has(a.watchlistEntry.showId));
     if (settings.schedulingMode === 'sequential') {
-      await fillDaySequential(scheduleDay.id, allAssignments, positions, minutesForDay);
+      await fillDaySequential(slot, notWatchedToday, positions, lookup);
     } else if (settings.schedulingMode === 'roundrobin') {
-      await fillDayRoundRobin(scheduleDay.id, allAssignments, positions, minutesForDay);
+      await fillDayRoundRobin(slot, allAssignments, positions, lookup);
     } else {
       console.warn(`Unknown scheduling mode "${settings.schedulingMode}", falling back to sequential`);
-      await fillDaySequential(scheduleDay.id, allAssignments, positions, minutesForDay);
+      await fillDaySequential(slot, notWatchedToday, positions, lookup);
     }
   }
 
@@ -183,6 +227,7 @@ async function doGenerateSchedule(startDate: Date, days: number): Promise<void> 
       scheduleDayId: number;
       remainingMinutes: number;
       nextOrder: number;
+      watchedShowIds: Set<number>;
     };
 
     const dayStates: DayState[] = [];
@@ -205,15 +250,15 @@ async function doGenerateSchedule(startDate: Date, days: number): Promise<void> 
         scheduleDayId: scheduleDay.id,
         remainingMinutes: scheduleDay.plannedMinutes - usedMinutes,
         nextOrder: maxOrder + 1,
+        watchedShowIds: new Set(scheduleDay.episodes.filter((e) => e.status === 'watched').map((e) => e.showId)),
       });
     }
 
     // Place exactly one episode per unpinned show. Each show is the show's
     // current season/episode (read directly off the watchlist entry).
     for (const entry of unpinnedEntries) {
-      const season = entry.currentSeason;
-      const episode = entry.currentEpisode;
-      if (episode > entry.show.totalEpisodes) continue;
+      const { season, episode, atEnd } = await savedPosition(entry, lookup);
+      if (atEnd) continue;
       const runtime = entry.show.episodeRuntime;
       const showGenres = (() => {
         try { return JSON.parse(entry.show.genres) as string[]; }
@@ -227,7 +272,7 @@ async function doGenerateSchedule(startDate: Date, days: number): Promise<void> 
       let bestScore = Number.NEGATIVE_INFINITY;
       for (let i = 0; i < dayStates.length; i++) {
         const s = dayStates[i];
-        if (s.remainingMinutes < runtime) continue;
+        if (s.remainingMinutes < runtime || s.watchedShowIds.has(entry.showId)) continue;
         const dayGenres = await getDayGenres(s.dayOfWeek);
         if (dayGenres.length > 0 && !showGenres.some((g) => dayGenres.includes(g))) {
           continue;
@@ -247,7 +292,7 @@ async function doGenerateSchedule(startDate: Date, days: number): Promise<void> 
         bestScore = Number.NEGATIVE_INFINITY;
         for (let i = 0; i < dayStates.length; i++) {
           const s = dayStates[i];
-          if (s.remainingMinutes < runtime) continue;
+          if (s.remainingMinutes < runtime || s.watchedShowIds.has(entry.showId)) continue;
           const score = await scoreDayForShow(s.dayOfWeek, showGenres, s.remainingMinutes);
           if (score > bestScore) {
             bestScore = score;
@@ -287,15 +332,14 @@ async function doGenerateSchedule(startDate: Date, days: number): Promise<void> 
   markScheduleGenerated(days);
 }
 
-async function fillDaySequential(
-  scheduleDayId: number,
-  assignments: AssignmentWithEntry[],
-  positions: Map<number, { season: number; episode: number }>,
-  budgetMinutes: number
-): Promise<void> {
-  let remainingMinutes = budgetMinutes;
-  let order = 0;
+type DaySlot = { scheduleDayId: number; remainingMinutes: number; order: number };
 
+async function fillDaySequential(
+  { scheduleDayId, remainingMinutes, order }: DaySlot,
+  assignments: AssignmentWithEntry[],
+  positions: Map<number, Position>,
+  lookup: SeasonLookup
+): Promise<void> {
   // Only ONE episode per show per day
   for (const assignment of assignments) {
     if (remainingMinutes <= 0) break;
@@ -304,7 +348,7 @@ async function fillDaySequential(
     const pos = positions.get(entry.id)!;
     const runtime = entry.show.episodeRuntime;
 
-    if (remainingMinutes >= runtime && pos.episode <= entry.show.totalEpisodes) {
+    if (remainingMinutes >= runtime && !pos.atEnd) {
       // Check availability for returning series
       if (entry.show.status === 'Returning Series') {
         const availability = await isEpisodeAvailable(
@@ -330,31 +374,19 @@ async function fillDaySequential(
         },
       });
 
-      pos.episode++;
+      positions.set(entry.id, await positionAfter(entry.show, pos, lookup));
       remainingMinutes -= runtime;
       order++;
-
-      // If this was the last available episode for a rotation member, drop them
-      // from rotation so the next pick skips this member.
-      if (assignment.rotationGroupId && pos.episode > entry.show.totalEpisodes) {
-        await prisma.rotationMember.updateMany({
-          where: { rotationGroupId: assignment.rotationGroupId, watchlistEntryId: entry.id },
-          data: { finished: true },
-        });
-      }
     }
   }
 }
 
 async function fillDayRoundRobin(
-  scheduleDayId: number,
+  { scheduleDayId, remainingMinutes, order }: DaySlot,
   assignments: AssignmentWithEntry[],
-  positions: Map<number, { season: number; episode: number }>,
-  budgetMinutes: number
+  positions: Map<number, Position>,
+  lookup: SeasonLookup
 ): Promise<void> {
-  let remainingMinutes = budgetMinutes;
-  let order = 0;
-
   // Loop through all assignments repeatedly, one episode per show per pass,
   // until time runs out or no show can be scheduled in a full pass
   let scheduledThisPass = true;
@@ -368,7 +400,7 @@ async function fillDayRoundRobin(
       const pos = positions.get(entry.id)!;
       const runtime = entry.show.episodeRuntime;
 
-      if (remainingMinutes >= runtime && pos.episode <= entry.show.totalEpisodes) {
+      if (remainingMinutes >= runtime && !pos.atEnd) {
         // Check availability for returning series
         if (entry.show.status === 'Returning Series') {
           const availability = await isEpisodeAvailable(
@@ -394,20 +426,26 @@ async function fillDayRoundRobin(
           },
         });
 
-        pos.episode++;
+        positions.set(entry.id, await positionAfter(entry.show, pos, lookup));
         remainingMinutes -= runtime;
         order++;
         scheduledThisPass = true;
-
-        if (assignment.rotationGroupId && pos.episode > entry.show.totalEpisodes) {
-          await prisma.rotationMember.updateMany({
-            where: { rotationGroupId: assignment.rotationGroupId, watchlistEntryId: entry.id },
-            data: { finished: true },
-          });
-        }
       }
     }
   }
+}
+
+// Drops what is planned from today on and asks for a new plan, but keeps
+// earlier days and the episodes that were watched.
+export function refreshSchedule(): Promise<void> {
+  return withScheduleLock(async () => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    await prisma.scheduledEpisode.deleteMany({
+      where: { status: { not: 'watched' }, scheduleDay: { date: { gte: today } } },
+    });
+    markScheduleStale();
+  });
 }
 
 export async function clearSchedule(): Promise<void> {

@@ -3,6 +3,8 @@
 
 import { prisma } from '../lib/db';
 import type { RotationMember } from '@prisma/client';
+import { createSeasonLookup, resolvePosition, type Position, type SeasonLookup } from './episodes';
+import { isEpisodeAvailable } from './tmdb';
 
 /**
  * Returns the next-due RotationMember for a group, or null if no eligible
@@ -12,16 +14,25 @@ import type { RotationMember } from '@prisma/client';
  * Filters out:
  *   - members with finished=true
  *   - members whose underlying WatchlistEntry has active=false
- *   - members whose show has no remaining unwatched episodes (and marks them finished)
+ *   - members whose show has no episodes left to plan (and marks them finished
+ *     when the show has ended and every episode was watched)
+ *   - members of returning shows whose next episode has not aired
+ *
+ * `planned` holds positions the scheduler has already moved forward in its
+ * current run, by watchlist entry id.
  */
-export async function pickNextMember(rotationGroupId: number): Promise<RotationMember | null> {
+export async function pickNextMember(
+  rotationGroupId: number,
+  lookup: SeasonLookup = createSeasonLookup(),
+  planned: Map<number, Position> = new Map()
+): Promise<RotationMember | null> {
   const members = await prisma.rotationMember.findMany({
     where: { rotationGroupId },
     include: { watchlistEntry: { include: { show: true } } },
     orderBy: { order: 'asc' },
   });
 
-  type Candidate = { member: RotationMember; count: number };
+  type Candidate = { member: RotationMember; count: number; isReady: () => Promise<boolean> };
   const candidates: Candidate[] = [];
 
   for (const member of members) {
@@ -30,30 +41,45 @@ export async function pickNextMember(rotationGroupId: number): Promise<RotationM
 
     const entry = member.watchlistEntry;
     const show = entry.show;
-    const exhausted = entry.currentEpisode > show.totalEpisodes;
-    if (exhausted) {
-      await prisma.rotationMember.update({
-        where: { id: member.id },
-        data: { finished: true },
-      });
+    const saved = { season: entry.currentSeason, episode: entry.currentEpisode };
+    const info = await lookup(show);
+    const position = info ? resolvePosition(info.counts, saved) : { ...saved, atEnd: false };
+    if (position.atEnd) {
+      if (info?.ended) {
+        await prisma.rotationMember.update({
+          where: { id: member.id },
+          data: { finished: true },
+        });
+      }
       continue;
     }
 
+    const next = planned.get(entry.id) ?? position;
+    if (next.atEnd) continue;
+
+    // A skipped episode was not watched, so it does not use up a turn.
     const count = await prisma.scheduledEpisode.count({
-      where: { rotationGroupId, showId: show.id },
+      where: { rotationGroupId, showId: show.id, status: { not: 'skipped' } },
     });
 
-    candidates.push({ member, count });
+    candidates.push({
+      member,
+      count,
+      isReady: async () =>
+        show.status !== 'Returning Series' ||
+        (await isEpisodeAvailable(show.tmdbId, next.season, next.episode)).available,
+    });
   }
-
-  if (candidates.length === 0) return null;
 
   candidates.sort((a, b) => {
     if (a.count !== b.count) return a.count - b.count;
     return a.member.order - b.member.order;
   });
 
-  return candidates[0].member;
+  for (const candidate of candidates) {
+    if (await candidate.isReady()) return candidate.member;
+  }
+  return null;
 }
 
 /**
@@ -67,7 +93,10 @@ export async function markFinishedIfNoEpisodesLeft(memberId: number): Promise<vo
   });
   if (!member) return;
   const entry = member.watchlistEntry;
-  if (entry.currentEpisode > entry.show.totalEpisodes && !member.finished) {
+  const info = await createSeasonLookup()(entry.show);
+  if (!info?.ended || member.finished) return;
+  const { atEnd } = resolvePosition(info.counts, { season: entry.currentSeason, episode: entry.currentEpisode });
+  if (atEnd) {
     await prisma.rotationMember.update({ where: { id: memberId }, data: { finished: true } });
   }
 }

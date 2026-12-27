@@ -9,6 +9,7 @@ import { addToWatchlist, promoteFromQueue } from './watchlist';
 import { updateSettings } from './settings';
 import { assignShowToDay } from './dayAssignment';
 import * as tmdb from './tmdb';
+import { seasonData } from '../e2e/fixtures';
 
 // Helper to create a local date (avoids UTC parsing issues)
 function localDate(year: number, month: number, day: number): Date {
@@ -251,6 +252,7 @@ describe('Scheduler Service', () => {
           genres: '["Comedy"]',
           totalSeasons: 1,
           totalEpisodes: 10,
+          ...seasonData({ 1: 10 }),
           episodeRuntime: 22,
           status: 'Ended',
         },
@@ -262,6 +264,7 @@ describe('Scheduler Service', () => {
           genres: '["Drama"]',
           totalSeasons: 1,
           totalEpisodes: 10,
+          ...seasonData({ 1: 10 }),
           episodeRuntime: 22,
           status: 'Ended',
         },
@@ -303,6 +306,7 @@ describe('Scheduler Service', () => {
           genres: '["Comedy"]',
           totalSeasons: 1,
           totalEpisodes: 2,
+          ...seasonData({ 1: 2 }),
           episodeRuntime: 22,
           status: 'Ended',
         },
@@ -315,6 +319,7 @@ describe('Scheduler Service', () => {
           genres: '["Drama"]',
           totalSeasons: 1,
           totalEpisodes: 10,
+          ...seasonData({ 1: 10 }),
           episodeRuntime: 22,
           status: 'Ended',
         },
@@ -361,6 +366,7 @@ describe('Scheduler Service', () => {
           genres: '["Drama"]',
           totalSeasons: 2,
           totalEpisodes: 20,
+          ...seasonData({ 1: 10, 2: 10 }),
           episodeRuntime: 30,
           status: 'Returning Series',
         },
@@ -407,6 +413,7 @@ describe('Scheduler Service', () => {
           genres: '["Comedy"]',
           totalSeasons: 3,
           totalEpisodes: 60,
+          ...seasonData({ 1: 20, 2: 20, 3: 20 }),
           episodeRuntime: 22,
           status: 'Ended',
         },
@@ -453,6 +460,7 @@ describe('Scheduler Service', () => {
           genres: '["Drama"]',
           totalSeasons: 2,
           totalEpisodes: 20,
+          ...seasonData({ 1: 10, 2: 10 }),
           episodeRuntime: 30,
           status: 'Returning Series',
         },
@@ -491,9 +499,9 @@ describe('Scheduler Service', () => {
 
   describe('rotation group scheduling', () => {
     it('contributes one episode per day from the next-due rotation member', async () => {
-      const s1 = await prisma.show.create({ data: { tmdbId: 11, title: 'MSW', genres: '[]', totalSeasons: 1, totalEpisodes: 50, episodeRuntime: 30, status: 'Ended' } });
-      const s2 = await prisma.show.create({ data: { tmdbId: 12, title: 'DM',  genres: '[]', totalSeasons: 1, totalEpisodes: 50, episodeRuntime: 30, status: 'Ended' } });
-      const s3 = await prisma.show.create({ data: { tmdbId: 13, title: 'MAG', genres: '[]', totalSeasons: 1, totalEpisodes: 50, episodeRuntime: 30, status: 'Ended' } });
+      const s1 = await prisma.show.create({ data: { tmdbId: 11, title: 'MSW', genres: '[]', totalSeasons: 1, totalEpisodes: 50, ...seasonData({ 1: 50 }), episodeRuntime: 30, status: 'Ended' } });
+      const s2 = await prisma.show.create({ data: { tmdbId: 12, title: 'DM',  genres: '[]', totalSeasons: 1, totalEpisodes: 50, ...seasonData({ 1: 50 }), episodeRuntime: 30, status: 'Ended' } });
+      const s3 = await prisma.show.create({ data: { tmdbId: 13, title: 'MAG', genres: '[]', totalSeasons: 1, totalEpisodes: 50, ...seasonData({ 1: 50 }), episodeRuntime: 30, status: 'Ended' } });
       const e1 = await prisma.watchlistEntry.create({ data: { showId: s1.id, status: 'watching' } });
       const e2 = await prisma.watchlistEntry.create({ data: { showId: s2.id, status: 'watching' } });
       const e3 = await prisma.watchlistEntry.create({ data: { showId: s3.id, status: 'watching' } });
@@ -523,8 +531,8 @@ describe('Scheduler Service', () => {
     });
 
     it('is idempotent across re-generation', async () => {
-      const s1 = await prisma.show.create({ data: { tmdbId: 21, title: 'A', genres: '[]', totalSeasons: 1, totalEpisodes: 50, episodeRuntime: 30, status: 'Ended' } });
-      const s2 = await prisma.show.create({ data: { tmdbId: 22, title: 'B', genres: '[]', totalSeasons: 1, totalEpisodes: 50, episodeRuntime: 30, status: 'Ended' } });
+      const s1 = await prisma.show.create({ data: { tmdbId: 21, title: 'A', genres: '[]', totalSeasons: 1, totalEpisodes: 50, ...seasonData({ 1: 50 }), episodeRuntime: 30, status: 'Ended' } });
+      const s2 = await prisma.show.create({ data: { tmdbId: 22, title: 'B', genres: '[]', totalSeasons: 1, totalEpisodes: 50, ...seasonData({ 1: 50 }), episodeRuntime: 30, status: 'Ended' } });
       const e1 = await prisma.watchlistEntry.create({ data: { showId: s1.id, status: 'watching' } });
       const e2 = await prisma.watchlistEntry.create({ data: { showId: s2.id, status: 'watching' } });
       const group = await prisma.rotationGroup.create({ data: { name: 'Pair' } });
@@ -546,7 +554,7 @@ describe('Scheduler Service', () => {
     });
 
     it('tags scheduled rotation episodes with the rotationGroupId', async () => {
-      const s = await prisma.show.create({ data: { tmdbId: 31, title: 'X', genres: '[]', totalSeasons: 1, totalEpisodes: 10, episodeRuntime: 30, status: 'Ended' } });
+      const s = await prisma.show.create({ data: { tmdbId: 31, title: 'X', genres: '[]', totalSeasons: 1, totalEpisodes: 10, ...seasonData({ 1: 10 }), episodeRuntime: 30, status: 'Ended' } });
       const e = await prisma.watchlistEntry.create({ data: { showId: s.id, status: 'watching' } });
       const group = await prisma.rotationGroup.create({ data: { name: 'Single' } });
       await prisma.rotationMember.create({ data: { rotationGroupId: group.id, watchlistEntryId: e.id, order: 0 } });
@@ -603,6 +611,7 @@ describe('Pass 2: unpinned-show placement via genre affinity', () => {
         genres: JSON.stringify(genres),
         totalSeasons: 1,
         totalEpisodes: 50,
+        ...seasonData({ 1: 50 }),
         episodeRuntime: runtime,
         status: 'Ended',
       },

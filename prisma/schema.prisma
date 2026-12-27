@@ -20,6 +20,8 @@ model Show {
   totalEpisodes Int
   episodeRuntime Int      // Average runtime in minutes
   status        String    // "Returning Series", "Ended", etc.
+  seasonCounts     String?   // JSON object: season number -> episode count
+  seasonsCheckedAt DateTime? // When seasonCounts was last read from TMDB
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 

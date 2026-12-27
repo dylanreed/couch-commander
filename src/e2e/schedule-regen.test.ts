@@ -5,6 +5,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import request from 'supertest';
 import app from '../index';
 import { prisma } from '../lib/db';
+import { seasonData } from './fixtures';
 
 describe('POST /api/schedule/regenerate', () => {
   beforeEach(async () => {
@@ -21,13 +22,13 @@ describe('POST /api/schedule/regenerate', () => {
       const fittingShow = await prisma.show.create({
         data: {
           tmdbId: 88881, title: 'Short Show', genres: '["Comedy"]',
-          totalSeasons: 1, totalEpisodes: 10, episodeRuntime: 30, status: 'Ended',
+          totalSeasons: 1, totalEpisodes: 10, ...seasonData({ 1: 10 }), episodeRuntime: 30, status: 'Ended',
         },
       });
       const overflowShow = await prisma.show.create({
         data: {
           tmdbId: 88882, title: 'Long Show', genres: '["Drama"]',
-          totalSeasons: 1, totalEpisodes: 10, episodeRuntime: 60, status: 'Ended',
+          totalSeasons: 1, totalEpisodes: 10, ...seasonData({ 1: 10 }), episodeRuntime: 60, status: 'Ended',
         },
       });
 
@@ -54,7 +55,7 @@ describe('POST /api/schedule/regenerate', () => {
       const show = await prisma.show.create({
         data: {
           tmdbId: 88883, title: 'Completed Show', genres: '["Comedy"]',
-          totalSeasons: 1, totalEpisodes: 5, episodeRuntime: 30, status: 'Ended',
+          totalSeasons: 1, totalEpisodes: 5, ...seasonData({ 1: 5 }), episodeRuntime: 30, status: 'Ended',
         },
       });
       const entry = await prisma.watchlistEntry.create({
@@ -97,6 +98,7 @@ describe('POST /api/schedule/regenerate', () => {
         genres: '[]',
         totalSeasons: 2,
         totalEpisodes: 20,
+        ...seasonData({ 1: 10, 2: 10 }),
         episodeRuntime: 30,
         status: 'Ended',
       },
@@ -197,6 +199,7 @@ describe('POST /api/schedule/regenerate', () => {
         genres: '[]',
         totalSeasons: 1,
         totalEpisodes: 10,
+        ...seasonData({ 1: 10 }),
         episodeRuntime: 30,
         status: 'Ended',
       },

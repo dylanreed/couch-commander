@@ -5,6 +5,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import request from 'supertest';
 import app from '../../index';
 import { prisma } from '../../lib/db';
+import { seasonData } from '../../e2e/fixtures';
 
 describe('Watchlist API', () => {
   beforeEach(async () => {
@@ -254,7 +255,7 @@ describe('Bulk endpoints', () => {
 
   async function seedShow(tmdbId: number, title: string, status = 'queued') {
     const show = await prisma.show.create({
-      data: { tmdbId, title, genres: '[]', totalSeasons: 1, totalEpisodes: 10, episodeRuntime: 30, status: 'Ended' },
+      data: { tmdbId, title, genres: '[]', totalSeasons: 1, totalEpisodes: 10, ...seasonData({ 1: 10 }), episodeRuntime: 30, status: 'Ended' },
     });
     return prisma.watchlistEntry.create({ data: { showId: show.id, status } });
   }

@@ -2,7 +2,7 @@
 // ABOUTME: Uses mocked fetch for isEpisodeAvailable, real API for other tests.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { searchShows, getShowDetails, isEpisodeAvailable } from './tmdb';
+import { searchShows, getShowDetails, getShowSeasons, isEpisodeAvailable } from './tmdb';
 
 describe('TMDB Service', () => {
   describe('searchShows', () => {
@@ -46,6 +46,14 @@ describe('TMDB Service', () => {
       // The Office (2316) has 22-min episodes but empty episode_run_time
       const details = await getShowDetails(2316);
       expect(details.episodeRuntime).toBeLessThan(30);
+    });
+  });
+
+  describe('getShowSeasons', () => {
+    it('returns the episode count of each regular season, without specials', async () => {
+      const seasons = await getShowSeasons(1396); // Breaking Bad
+      expect(seasons.status).toBe('Ended');
+      expect(seasons.seasonCounts).toEqual({ 1: 7, 2: 13, 3: 13, 4: 13, 5: 16 });
     });
   });
 

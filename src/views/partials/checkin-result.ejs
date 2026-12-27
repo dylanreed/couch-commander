@@ -1,0 +1,12 @@
+<% if (failedTitles.length === 0 && missingCount === 0) { %>
+<div class="text-green-400 p-4">Check-in complete! Schedule updated.</div>
+<% } else { %>
+<div class="text-lounge-queue p-4">
+  <% if (failedTitles.length > 0) { %>
+  <p>Could not move forward: <%= failedTitles.join(', ') %>. The position is unchanged. Reload the page to try again.</p>
+  <% } %>
+  <% if (missingCount > 0) { %>
+  <p><%= missingCount %> episode(s) were no longer on the schedule and were not saved. Reload the page to check.</p>
+  <% } %>
+</div>
+<% } %>

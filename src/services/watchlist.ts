@@ -4,7 +4,7 @@
 import { prisma } from '../lib/db';
 import type { WatchlistEntry, Show, ShowDayAssignment } from '@prisma/client';
 import { removeAllAssignments } from './dayAssignment';
-import { isEpisodeAvailable } from './tmdb';
+import { isPositionAvailable } from './episodes';
 
 interface WatchlistOptions {
   startSeason?: number;
@@ -76,20 +76,6 @@ export async function reorderWatchlist(orderedIds: number[]): Promise<void> {
   await prisma.$transaction(updates);
 }
 
-export async function advanceEpisode(
-  entryId: number,
-  season: number,
-  episode: number
-): Promise<WatchlistEntry> {
-  return prisma.watchlistEntry.update({
-    where: { id: entryId },
-    data: {
-      currentSeason: season,
-      currentEpisode: episode,
-    },
-  });
-}
-
 export type WatchlistStatus = 'queued' | 'watching' | 'finished' | 'dropped';
 
 export async function updateWatchlistStatus(
@@ -121,11 +107,10 @@ export async function promoteFromQueue(
 
   // Check if episode is available for returning series
   if (entry.show.status === 'Returning Series') {
-    const availability = await isEpisodeAvailable(
-      entry.show.tmdbId,
-      entry.currentSeason,
-      entry.currentEpisode
-    );
+    const availability = await isPositionAvailable(entry.show, {
+      season: entry.currentSeason,
+      episode: entry.currentEpisode,
+    });
 
     if (!availability.available) {
       const dateMsg = availability.airDate
@@ -247,11 +232,10 @@ export async function checkQueueAvailability(): Promise<QueueAvailabilityMap> {
   for (const entry of queue) {
     // Only check returning series - ended shows are always "available"
     if (entry.show.status === 'Returning Series') {
-      const availability = await isEpisodeAvailable(
-        entry.show.tmdbId,
-        entry.currentSeason,
-        entry.currentEpisode
-      );
+      const availability = await isPositionAvailable(entry.show, {
+        season: entry.currentSeason,
+        episode: entry.currentEpisode,
+      });
       result[entry.id] = availability;
     } else {
       result[entry.id] = { available: true, airDate: null };
