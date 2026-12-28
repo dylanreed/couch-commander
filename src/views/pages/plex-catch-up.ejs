@@ -54,8 +54,8 @@
     </form>
     <% } %>
 
-    <% if (uncheckedTitles.length > 0) { %>
-    <p class="text-sm text-lounge-muted">Could not compare, because TMDB gave no season data: <%= uncheckedTitles.join(', ') %></p>
+    <% if (unchecked.length > 0) { %>
+    <p class="text-sm text-lounge-muted">Could not compare: <%= unchecked.join(', ') %></p>
     <% } %>
 
     <p class="text-center text-sm"><a href="/settings" class="text-lounge-gold hover:underline">Back to Settings</a></p>

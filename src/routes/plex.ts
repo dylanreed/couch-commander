@@ -46,13 +46,14 @@ function parseRowValue(value: unknown): CatchUpChoice | null {
 }
 
 async function renderCatchUp(res: Response, result: CatchUpResult | null) {
-  let list: CatchUpList = { rows: [], uncheckedTitles: [] };
+  let list: CatchUpList = { rows: [], unchecked: [] };
   let error: string | null = null;
   try {
     list = await listCatchUp();
   } catch (err) {
     if (!(err instanceof PlexError)) console.error('Plex catch-up error:', err);
     error = err instanceof PlexError ? err.message : 'The comparison failed';
+    if (err instanceof PlexError && err.scope === 'noAnswer') error += '. It may be busy or off; try again in a minute.';
   }
   renderWithLayout(res, 'plex-catch-up', { title: 'Plex catch-up', ...list, error, result, toRowValue });
 }

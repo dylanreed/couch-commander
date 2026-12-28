@@ -5,7 +5,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import app from '../index';
 import { prisma } from '../lib/db';
-import { stopPlexSync } from '../services/plexSync';
+import * as tmdb from '../services/tmdb';
+import { stopPlexSync, syncPlex } from '../services/plexSync';
+import { updateSettings } from '../services/settings';
 import { clearDatabase, seedEntry } from './fixtures';
 import { episodes, PLEX_TOKEN, startPlexServer, type PlexTestEpisode } from './plexServer';
 
@@ -109,6 +111,46 @@ describe('E2E: Plex catch-up', () => {
     const res = await request(app).post('/plex/catch-up').type('form').send({ rows: row });
     expect(res.text).toContain('Skipped, because they changed after the page was loaded: Changed Show');
     expect(await position(entry.id)).toBe('S1E2 watching');
+  });
+
+  it('is not undone by the next sync', async () => {
+    await updateSettings({ plexSyncedAt: new Date('2019-01-01') });
+    const { entry } = await seedEntry({ tmdbId: 9015, season: 1, episode: 3, plexSyncedAt: new Date('2019-01-01') });
+    addToPlex('1', 9015, [...watched(episodes(1, 1)), ...episodes(1, 3).slice(1)]);
+    const [row] = rowValues((await request(app).get('/plex/catch-up')).text);
+    await request(app).post('/plex/catch-up').type('form').send({ rows: row });
+    expect(await position(entry.id)).toBe('S1E2 watching');
+    const saved = await prisma.watchlistEntry.findUniqueOrThrow({ where: { id: entry.id } });
+    expect(Date.now() - saved.plexSyncedAt!.getTime()).toBeLessThan(60_000);
+    await syncPlex();
+    expect(await position(entry.id)).toBe('S1E2 watching');
+  });
+
+  it('names a show that cannot be compared, and lists the others', async () => {
+    vi.spyOn(tmdb, 'getShowSeasons').mockResolvedValue({
+      status: 'Ended', totalSeasons: 2, totalEpisodes: 7, seasonCounts: { 1: 3, 2: 4 },
+    });
+    await seedEntry({ tmdbId: 9016, title: 'Other Numbers' });
+    addToPlex('1', 9016, watched([{ season: 7, episode: 1 }]));
+    await seedEntry({ tmdbId: 9017, title: 'Unreadable' });
+    addToPlex('2', 9017, watched(episodes(1, 1)));
+    plex.state.failFor = '/library/metadata/2/allLeaves';
+    await seedEntry({ tmdbId: 9018, title: 'Fine' });
+    addToPlex('3', 9018, watched(episodes(1, 1)));
+
+    const page = await request(app).get('/plex/catch-up');
+    expect(rowValues(page.text)).toHaveLength(1);
+    expect(page.text).toMatch(/Could not compare: Other Numbers \(TMDB does not list S7E1\), Unreadable \(Plex answered with HTTP 404\)/);
+  });
+
+  it('says that Plex is slow when it does not answer in time', async () => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeout(100));
+    plex.state.hang = true;
+    const page = await request(app).get('/plex/catch-up');
+    expect(page.status).toBe(200);
+    expect(page.text).toContain('Plex did not answer in time');
+    expect(page.text).toContain('try again in a minute');
   });
 
   it('refuses a malformed row and accepts an empty choice', async () => {

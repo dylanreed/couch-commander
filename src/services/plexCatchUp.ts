@@ -2,13 +2,14 @@
 // ABOUTME: Lists the differences and applies the ones that the user picks.
 
 import { prisma } from '../lib/db';
-import { createSeasonLookup, episodeAfter, resolvePosition, type EpisodeRef, type Position } from './episodes';
-import { fetchEpisodes, fetchShowsByTmdbId, type PlexEpisode, type PlexShow } from './plex';
+import { episodeAfter, getSeasonInfoWith, resolvePosition, type EpisodeRef, type Position } from './episodes';
+import { fetchEpisodes, fetchShowsByTmdbId, PlexError, type PlexEpisode, type PlexShow } from './plex';
 import { latestEpisode, moveEntryPast } from './progress';
 import { refreshSchedule } from './scheduler';
 import type { WatchlistEntryWithShow } from './watchlist';
 
 const SHOWS_AT_ONCE = 6;
+const MAX_WAIT_MS = 90_000;
 
 export interface CatchUpRow {
   entryId: number;
@@ -23,7 +24,7 @@ export interface CatchUpRow {
 
 export interface CatchUpList {
   rows: CatchUpRow[];
-  uncheckedTitles: string[];
+  unchecked: string[]; // Title and reason
 }
 
 export interface CatchUpChoice {
@@ -39,11 +40,11 @@ export interface CatchUpResult {
   failed: string[];
 }
 
-async function fetchAllEpisodes(shows: PlexShow[]): Promise<PlexEpisode[]> {
+async function fetchAllEpisodes(shows: PlexShow[], signal: AbortSignal): Promise<PlexEpisode[]> {
   // The same show in two library sections counts each episode once
   const episodes = new Map<string, PlexEpisode>();
   for (const show of shows) {
-    for (const e of await fetchEpisodes(show.ratingKey)) {
+    for (const e of await fetchEpisodes(show.ratingKey, signal)) {
       const id = `${e.season}:${e.episode}`;
       if (!episodes.get(id)?.watched) episodes.set(id, e);
     }
@@ -54,31 +55,27 @@ async function fetchAllEpisodes(shows: PlexShow[]): Promise<PlexEpisode[]> {
 // Shows that are finished here have no next episode, so there is nothing to
 // catch up; dropped shows are left alone as well.
 export async function listCatchUp(): Promise<CatchUpList> {
-  const byTmdbId = await fetchShowsByTmdbId();
+  const signal = AbortSignal.timeout(MAX_WAIT_MS);
+  const byTmdbId = await fetchShowsByTmdbId(signal);
   const entries = await prisma.watchlistEntry.findMany({
     where: { status: { notIn: ['dropped', 'finished'] } },
     include: { show: true },
     orderBy: { show: { title: 'asc' } },
   });
-  const lookup = createSeasonLookup();
-  const uncheckedTitles: string[] = [];
+  const unchecked: string[] = [];
 
   async function compare(entry: WatchlistEntryWithShow): Promise<CatchUpRow | null> {
     const shows = (byTmdbId.get(entry.show.tmdbId) ?? []).filter((show) => show.watchedCount > 0);
     if (shows.length === 0) return null;
-    const episodes = await fetchAllEpisodes(shows);
+    const episodes = await fetchAllEpisodes(shows, signal);
     const watched = episodes.filter((e) => e.watched);
     if (watched.length === 0) return null;
 
-    const info = await lookup(entry.show);
-    if (!info) {
-      uncheckedTitles.push(entry.show.title);
-      return null;
-    }
     const position = { season: entry.currentSeason, episode: entry.currentEpisode };
     const { season, episode } = latestEpisode(watched);
-    const suggestion = episodeAfter(info.counts, { season, episode });
-    const here = resolvePosition(info.counts, position);
+    const { counts } = await getSeasonInfoWith(entry.show, { season, episode });
+    const suggestion = episodeAfter(counts, { season, episode });
+    const here = resolvePosition(counts, position);
     if (here.season === suggestion.season && here.episode === suggestion.episode) return null;
     return {
       entryId: entry.id,
@@ -92,12 +89,23 @@ export async function listCatchUp(): Promise<CatchUpList> {
     };
   }
 
+  // One show that cannot be compared does not hide the others
+  async function compareOrName(entry: WatchlistEntryWithShow): Promise<CatchUpRow | null> {
+    try {
+      return await compare(entry);
+    } catch (error) {
+      if (error instanceof PlexError && error.scope !== 'request') throw error;
+      unchecked.push(`${entry.show.title} (${(error as Error).message})`);
+      return null;
+    }
+  }
+
   const rows: CatchUpRow[] = [];
   for (let i = 0; i < entries.length; i += SHOWS_AT_ONCE) {
-    const compared = await Promise.all(entries.slice(i, i + SHOWS_AT_ONCE).map(compare));
+    const compared = await Promise.all(entries.slice(i, i + SHOWS_AT_ONCE).map(compareOrName));
     rows.push(...compared.filter((row) => row !== null));
   }
-  return { rows, uncheckedTitles };
+  return { rows, unchecked: unchecked.sort() };
 }
 
 // Moves each chosen entry to the episode after the latest watched one, but only
@@ -115,6 +123,8 @@ export async function applyCatchUp(choices: CatchUpChoice[]): Promise<CatchUpRes
       entry.currentSeason === position.season && entry.currentEpisode === position.episode && entry.status === status;
     try {
       const moved = isSame && (await moveEntryPast(entry, latestWatched));
+      // Earlier views in Plex must not undo the choice
+      if (moved) await prisma.watchlistEntry.update({ where: { id: entryId }, data: { plexSyncedAt: new Date() } });
       (moved ? result.updated : result.changed).push(title);
     } catch (error) {
       console.error(`Catch-up could not move "${title}": ${(error as Error).message}`);
