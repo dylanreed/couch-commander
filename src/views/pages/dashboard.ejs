@@ -64,7 +64,7 @@
   <% } else { %>
   <div class="grid gap-4">
     <% todayEpisodes.forEach((ep, index) => { %>
-    <div class="bg-lounge-surface rounded-2xl p-5 flex gap-5 card-hover status-watching" style="animation-delay: <%= index * 100 %>ms">
+    <div class="bg-lounge-surface rounded-2xl p-5 flex gap-5 card-hover status-watching <%= ep.status === 'watched' ? 'opacity-50' : '' %>" data-status="<%= ep.status %>" style="animation-delay: <%= index * 100 %>ms">
       <!-- Episode Number -->
       <div class="flex-shrink-0 w-12 h-12 rounded-xl bg-lounge-card flex items-center justify-center">
         <span class="font-display text-xl text-lounge-gold"><%= index + 1 %></span>
@@ -96,6 +96,10 @@
           <span class="text-xs px-2.5 py-1 rounded-full bg-lounge-card text-lounge-muted">
             <%= ep.runtime %> min
           </span>
+          <% if (ep.status === 'watched') { %>
+          <span class="text-xs px-2.5 py-1 rounded-full bg-lounge-card text-lounge-watching">Watched</span>
+          <% } %>
+          <%- include('../partials/plex-play', { show: ep.show, season: ep.season, episode: ep.episode }) %>
         </div>
       </div>
     </div>

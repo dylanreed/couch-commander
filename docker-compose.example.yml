@@ -20,6 +20,11 @@ services:
 
       # Optional: change the default port (update the ports mapping too)
       # - PORT=4242
+
+      # Optional: read watched episodes from Plex and show Play buttons
+      # - PLEX_URL=http://plex.example:32400
+      # - PLEX_TOKEN=your_plex_token
+      # - PLEX_SYNC_MINUTES=5
     healthcheck:
       test: ["CMD", "node", "-e", "require('http').get('http://localhost:4242/ping', (r) => process.exit(r.statusCode === 200 ? 0 : 1))"]
       interval: 30s

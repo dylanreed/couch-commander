@@ -104,6 +104,7 @@ model Settings {
   staggeredStart      Boolean @default(false)
   staggerEpisodes     Int     @default(3)  // Episodes before next show starts
   scheduleWindowDays  Int     @default(14)
+  plexSyncedAt        DateTime? // Start of the last successful Plex sync
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 }

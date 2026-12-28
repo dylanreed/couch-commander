@@ -1,0 +1,5 @@
+<% const playUrl = plexLink(show.tmdbId, { season: season, episode: episode }); %>
+<% if (playUrl) { %>
+<a href="<%= playUrl %>" target="_blank" rel="noopener noreferrer" title="Play in Plex"
+   class="btn-gold px-3 py-1 rounded-lg text-xs flex-shrink-0">&#9654; Play</a>
+<% } %>

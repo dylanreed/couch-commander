@@ -6,6 +6,7 @@ import { getSettings, updateSettings } from '../services/settings';
 import { clearSchedule } from '../services/scheduler';
 import { prisma } from '../lib/db';
 import { getAllDayGenres } from '../services/dayGenre';
+import { getPlexStatus } from '../services/plexSync';
 
 const router = Router();
 
@@ -44,6 +45,7 @@ router.get('/', async (_req, res) => {
       settings,
       dayGenres,
       availableGenres,
+      plex: await getPlexStatus(),
     });
   } catch (error) {
     console.error('Settings page error:', error);

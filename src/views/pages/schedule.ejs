@@ -78,6 +78,7 @@
           </span>
           <span class="text-lounge-muted">S<%= ep.season %>E<%= ep.episode %></span>
           <span class="text-xs px-2 py-0.5 rounded-full bg-lounge-surface text-lounge-muted"><%= ep.runtime %>m</span>
+          <%- include('../partials/plex-play', { show: ep.show, season: ep.season, episode: ep.episode }) %>
         </div>
         <% }) %>
       </div>

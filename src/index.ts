@@ -17,6 +17,7 @@ import systemApiRoutes from './routes/api/system';
 import scheduleApiRoutes from './routes/api/schedule';
 import rotationsApiRoutes from './routes/api/rotations';
 import rotationRoutes from './routes/rotations';
+import { plexLink, startPlexSync, stopPlexSync } from './services/plexSync';
 import { apiKeyAuth } from './middleware/apiKey';
 
 dotenv.config();
@@ -32,6 +33,9 @@ app.use(express.static(path.join(__dirname, '../public')));
 // View engine
 app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, 'views'));
+
+// Used by the Play button on every page that shows episodes
+app.locals.plexLink = plexLink;
 
 // Helper to render with layout
 function renderWithLayout(
@@ -116,6 +120,7 @@ app.get('/', async (_req, res) => {
 if (require.main === module) {
   const server = app.listen(PORT, () => {
     console.log(`Couch Commander running on http://localhost:${PORT}`);
+    startPlexSync();
   });
 
   async function gracefulShutdown(signal: string) {
@@ -123,6 +128,7 @@ if (require.main === module) {
     server.close(() => {
       console.log('HTTP server closed');
     });
+    await stopPlexSync();
     await getScheduleLock();
     await prisma.$disconnect();
     console.log('Database disconnected');

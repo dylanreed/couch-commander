@@ -180,6 +180,7 @@ async function updateEpisode(entryId) {
 
               <!-- Actions -->
               <div class="flex items-center gap-2 flex-shrink-0">
+                <%- include('../partials/plex-play', { show: entry.show, season: entry.currentSeason, episode: entry.currentEpisode }) %>
                 <button type="button"
                         hx-post="/api/watchlist/<%= entry.id %>/demote"
                         hx-swap="none"
@@ -340,6 +341,7 @@ async function updateEpisode(entryId) {
 
               <!-- Actions -->
               <div class="flex items-center gap-2 flex-shrink-0">
+                <%- include('../partials/plex-play', { show: entry.show, season: entry.currentSeason, episode: entry.currentEpisode }) %>
                 <button type="button"
                         hx-post="/api/watchlist/<%= entry.id %>/promote"
                         hx-swap="none"

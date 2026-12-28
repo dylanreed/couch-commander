@@ -155,6 +155,27 @@
     </div>
   </section>
 
+  <!-- Plex -->
+  <% if (!plex.connected) { %>
+  <p class="text-center text-sm text-lounge-muted">Plex: not connected</p>
+  <% } else { %>
+  <section class="bg-lounge-surface rounded-2xl p-6 border border-lounge-border">
+    <div class="flex items-center justify-between gap-4">
+      <div>
+        <h2 class="font-display text-xl font-semibold text-lounge-cream">Plex</h2>
+        <p class="text-sm text-lounge-muted mt-1">
+          Last synced: <%= plex.lastSyncedAt ? plex.lastSyncedAt.toLocaleString('en-US') : 'not yet' %>
+        </p>
+        <% if (plex.lastError) { %>
+        <p class="text-sm text-red-400 mt-1">
+          Last error (<%= plex.lastError.at.toLocaleString('en-US') %>): <%= plex.lastError.message %>
+        </p>
+        <% } %>
+      </div>
+    </div>
+  </section>
+  <% } %>
+
   <script>
     document.querySelectorAll('.day-theme-chip').forEach(function (btn) {
       btn.addEventListener('click', async function () {
