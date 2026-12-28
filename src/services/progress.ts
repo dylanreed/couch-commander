@@ -74,12 +74,18 @@ async function removeFromPlanning(tx: Prisma.TransactionClient, entryId: number)
 }
 
 // Records watched episodes of one show. Episodes before the current position
-// change nothing. Returns whether the entry moved.
+// change nothing, nor do views from before the entry's sync time, which a
+// manual change may have set just now. Returns whether the entry moved.
 export async function recordWatched(entryId: number, episodes: WatchedEpisode[]): Promise<boolean> {
   const entry = await prisma.watchlistEntry.findUnique({ where: { id: entryId }, include: { show: true } });
   if (!entry) return false;
 
-  const watched = episodes.filter((e) => compareEpisodes(e, currentPosition(entry)) >= 0);
+  const { plexSyncedAt } = entry;
+  const watched = episodes.filter(
+    (e) =>
+      compareEpisodes(e, currentPosition(entry)) >= 0 &&
+      !(e.viewedAt && plexSyncedAt && e.viewedAt < plexSyncedAt)
+  );
   if (watched.length === 0) return false;
 
   const moved = await moveEntryPast(entry, latestEpisode(watched), watched);

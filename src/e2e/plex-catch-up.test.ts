@@ -21,6 +21,16 @@ async function position(entryId: number) {
 
 const rowValues = (html: string) => [...html.matchAll(/name="rows" value="([^"]+)"/g)].map((m) => m[1]);
 
+const loadedAt = (html: string) => html.match(/name="loadedAt" value="(\d+)"/)![1];
+
+function apply(rows: string | string[], pageLoadedAt: string | number = Date.now()) {
+  return request(app).post('/plex/catch-up').type('form').send({ rows, loadedAt: String(pageLoadedAt) });
+}
+
+async function syncedAt(entryId: number) {
+  return (await prisma.watchlistEntry.findUniqueOrThrow({ where: { id: entryId } })).plexSyncedAt;
+}
+
 describe('E2E: Plex catch-up', () => {
   let plex: Awaited<ReturnType<typeof startPlexServer>>;
 
@@ -85,7 +95,7 @@ describe('E2E: Plex catch-up', () => {
 
     const page = await request(app).get('/plex/catch-up');
     const rows = rowValues(page.text).filter((v) => !v.startsWith(`${b.entry.id}-`));
-    const res = await request(app).post('/plex/catch-up').type('form').send({ rows });
+    const res = await apply(rows);
     expect(res.status).toBe(200);
     expect(res.text).toContain('Updated: A, C');
     expect(await position(a.entry.id)).toBe('S1E3 watching');
@@ -98,7 +108,7 @@ describe('E2E: Plex catch-up', () => {
     const { entry } = await seedEntry({ tmdbId: 9013, season: 2, episode: 3 });
     addToPlex('1', 9013, watched(episodes(1, 1)));
     const [row] = rowValues((await request(app).get('/plex/catch-up')).text);
-    await request(app).post('/plex/catch-up').type('form').send({ rows: row });
+    await apply(row);
     expect(await position(entry.id)).toBe('S1E2 watching');
   });
 
@@ -108,7 +118,7 @@ describe('E2E: Plex catch-up', () => {
     const [row] = rowValues((await request(app).get('/plex/catch-up')).text);
     await prisma.watchlistEntry.update({ where: { id: entry.id }, data: { currentEpisode: 2 } });
 
-    const res = await request(app).post('/plex/catch-up').type('form').send({ rows: row });
+    const res = await apply(row);
     expect(res.text).toContain('Skipped, because they changed after the page was loaded: Changed Show');
     expect(await position(entry.id)).toBe('S1E2 watching');
   });
@@ -118,7 +128,7 @@ describe('E2E: Plex catch-up', () => {
     const { entry } = await seedEntry({ tmdbId: 9015, season: 1, episode: 3, plexSyncedAt: new Date('2019-01-01') });
     addToPlex('1', 9015, [...watched(episodes(1, 1)), ...episodes(1, 3).slice(1)]);
     const [row] = rowValues((await request(app).get('/plex/catch-up')).text);
-    await request(app).post('/plex/catch-up').type('form').send({ rows: row });
+    await apply(row);
     expect(await position(entry.id)).toBe('S1E2 watching');
     const saved = await prisma.watchlistEntry.findUniqueOrThrow({ where: { id: entry.id } });
     expect(Date.now() - saved.plexSyncedAt!.getTime()).toBeLessThan(60_000);
@@ -143,6 +153,71 @@ describe('E2E: Plex catch-up', () => {
     expect(page.text).toMatch(/Could not compare: Other Numbers \(TMDB does not list S7E1\), Unreadable \(Plex answered with HTTP 404\)/);
   });
 
+  it('still counts an episode that was finished between loading the page and Apply', async () => {
+    await updateSettings({ plexSyncedAt: new Date('2020-02-01') });
+    const { entry } = await seedEntry({ tmdbId: 9020, plexSyncedAt: new Date('2020-02-01') });
+    addToPlex('1', 9020, [...watched(episodes(1, 1)), ...episodes(1, 3).slice(1)]);
+    const page = await request(app).get('/plex/catch-up');
+    const pageLoadedAt = Number(loadedAt(page.text));
+    expect(Math.abs(Date.now() - pageLoadedAt)).toBeLessThan(5000);
+
+    // The page has been open for ten minutes; episode 2 was finished five minutes ago
+    Object.assign(plex.state.sections[1][0].episodes[1], { viewCount: 1, viewedAt: new Date(Date.now() - 5 * 60_000) });
+    await apply(rowValues(page.text), pageLoadedAt - 10 * 60_000);
+    expect(await position(entry.id)).toBe('S1E2 watching');
+    await syncPlex();
+    expect(await position(entry.id)).toBe('S1E3 watching');
+  });
+
+  it('never moves the sync time of a show back', async () => {
+    const newer = new Date(Date.now() - 60_000);
+    const { entry } = await seedEntry({ tmdbId: 9021, plexSyncedAt: newer });
+    addToPlex('1', 9021, watched(episodes(1, 1)));
+    await apply(rowValues((await request(app).get('/plex/catch-up')).text), newer.getTime() - 60_000);
+    expect(await position(entry.id)).toBe('S1E2 watching');
+    expect(await syncedAt(entry.id)).toEqual(newer);
+  });
+
+  it.each(['', 'yesterday', '-5', '1e3', '99999999999999999999', String(Date.now() + 86_400_000)])(
+    'refuses the page time "%s"',
+    async (time) => {
+      const { entry } = await seedEntry({ tmdbId: 9022 });
+      addToPlex('1', 9022, watched(episodes(1, 1)));
+      const rows = rowValues((await request(app).get('/plex/catch-up')).text);
+      expect((await apply(rows, time)).status).toBe(400);
+      expect(await position(entry.id)).toBe('S1E1 watching');
+    }
+  );
+
+  describe('with a show that does not answer', () => {
+    function limitOnly(limitMs: number) {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => timeout(ms === limitMs ? 100 : 5000));
+    }
+
+    beforeEach(async () => {
+      await seedEntry({ tmdbId: 9030, title: 'Slow Show' });
+      addToPlex('1', 9030, watched(episodes(1, 1)));
+      await seedEntry({ tmdbId: 9031, title: 'Quick Show' });
+      addToPlex('2', 9031, watched(episodes(1, 1)));
+      plex.state.hangFor = ['/library/metadata/1/allLeaves'];
+    });
+
+    it('names it and lists the others', async () => {
+      limitOnly(30_000);
+      const page = await request(app).get('/plex/catch-up');
+      expect(rowValues(page.text)).toHaveLength(1);
+      expect(page.text).toContain('Could not compare: Slow Show (Plex did not answer in time)');
+    });
+
+    it('gives up when the time for the whole page has run out', async () => {
+      limitOnly(90_000);
+      const page = await request(app).get('/plex/catch-up');
+      expect(rowValues(page.text)).toHaveLength(0);
+      expect(page.text).toContain('try again in a minute');
+    });
+  });
+
   it('says that Plex is slow when it does not answer in time', async () => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);
     vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeout(100));
@@ -154,8 +229,8 @@ describe('E2E: Plex catch-up', () => {
   });
 
   it('refuses a malformed row and accepts an empty choice', async () => {
-    expect((await request(app).post('/plex/catch-up').type('form').send({ rows: '1; DROP' })).status).toBe(400);
-    expect((await request(app).post('/plex/catch-up').type('form').send({})).status).toBe(200);
+    expect((await apply('1; DROP')).status).toBe(400);
+    expect((await apply([])).status).toBe(200);
   });
 
   it('shows a message when Plex is down', async () => {

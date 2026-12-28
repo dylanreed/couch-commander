@@ -94,7 +94,7 @@ export async function listCatchUp(): Promise<CatchUpList> {
     try {
       return await compare(entry);
     } catch (error) {
-      if (error instanceof PlexError && error.scope !== 'request') throw error;
+      if (signal.aborted || (error instanceof PlexError && error.scope === 'server')) throw error;
       unchecked.push(`${entry.show.title} (${(error as Error).message})`);
       return null;
     }
@@ -109,8 +109,9 @@ export async function listCatchUp(): Promise<CatchUpList> {
 }
 
 // Moves each chosen entry to the episode after the latest watched one, but only
-// when it is still as the page showed it.
-export async function applyCatchUp(choices: CatchUpChoice[]): Promise<CatchUpResult> {
+// when it is still as the page showed it. Views from after the page was loaded
+// still count in the next sync.
+export async function applyCatchUp(choices: CatchUpChoice[], loadedAt: Date): Promise<CatchUpResult> {
   const result: CatchUpResult = { updated: [], changed: [], failed: [] };
   for (const { entryId, position, status, latestWatched } of choices) {
     const entry = await prisma.watchlistEntry.findUnique({ where: { id: entryId }, include: { show: true } });
@@ -123,8 +124,16 @@ export async function applyCatchUp(choices: CatchUpChoice[]): Promise<CatchUpRes
       entry.currentSeason === position.season && entry.currentEpisode === position.episode && entry.status === status;
     try {
       const moved = isSame && (await moveEntryPast(entry, latestWatched));
-      // Earlier views in Plex must not undo the choice
-      if (moved) await prisma.watchlistEntry.update({ where: { id: entryId }, data: { plexSyncedAt: new Date() } });
+      if (moved) {
+        // Earlier views in Plex must not undo the choice
+        await prisma.watchlistEntry.updateMany({
+          where: {
+            id: entryId,
+            OR: [{ plexSyncedAt: { lt: loadedAt } }, { plexSyncedAt: null, createdAt: { lt: loadedAt } }],
+          },
+          data: { plexSyncedAt: loadedAt },
+        });
+      }
       (moved ? result.updated : result.changed).push(title);
     } catch (error) {
       console.error(`Catch-up could not move "${title}": ${(error as Error).message}`);

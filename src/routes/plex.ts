@@ -45,7 +45,14 @@ function parseRowValue(value: unknown): CatchUpChoice | null {
   };
 }
 
+// The time at which the page was loaded, as the form sends it back
+function parseLoadedAt(value: unknown): Date | null {
+  if (typeof value !== 'string' || !/^\d{1,15}$/.test(value) || Number(value) > Date.now()) return null;
+  return new Date(Number(value));
+}
+
 async function renderCatchUp(res: Response, result: CatchUpResult | null) {
+  const loadedAt = Date.now();
   let list: CatchUpList = { rows: [], unchecked: [] };
   let error: string | null = null;
   try {
@@ -55,7 +62,7 @@ async function renderCatchUp(res: Response, result: CatchUpResult | null) {
     error = err instanceof PlexError ? err.message : 'The comparison failed';
     if (err instanceof PlexError && err.scope === 'noAnswer') error += '. It may be busy or off; try again in a minute.';
   }
-  renderWithLayout(res, 'plex-catch-up', { title: 'Plex catch-up', ...list, error, result, toRowValue });
+  renderWithLayout(res, 'plex-catch-up', { title: 'Plex catch-up', ...list, error, result, loadedAt, toRowValue });
 }
 
 router.use((_req, res, next) => {
@@ -71,8 +78,9 @@ router.get('/catch-up', async (_req, res) => {
 router.post('/catch-up', async (req, res) => {
   const values: unknown[] = [req.body?.rows ?? []].flat();
   const choices = values.map(parseRowValue);
-  if (choices.includes(null)) return res.status(400).json({ error: 'Invalid row' });
-  await renderCatchUp(res, await applyCatchUp(choices as CatchUpChoice[]));
+  const loadedAt = parseLoadedAt(req.body?.loadedAt);
+  if (choices.includes(null) || !loadedAt) return res.status(400).json({ error: 'Invalid form' });
+  await renderCatchUp(res, await applyCatchUp(choices as CatchUpChoice[], loadedAt));
 });
 
 export default router;

@@ -29,6 +29,7 @@ let showsByTmdbId = new Map<number, PlexShow[]>();
 // Plex key of each episode, by show key. Read again when the episode count changes.
 const episodeKeys = new Map<string, { episodeCount: number; keys: Map<string, string> }>();
 
+// Watchlist entries whose last try failed, the one tried longest ago first
 const failedEntryIds = new Set<number>();
 
 let lastError: { message: string; at: Date } | null = null;
@@ -103,8 +104,15 @@ async function loadEntries(startedAt: Date): Promise<SyncEntry[]> {
     }
     ready.push({ ...entry, plexSyncedAt });
   }
-  // Shows that failed last time go last, so they cannot keep others waiting
-  return ready.sort((a, b) => Number(failedEntryIds.has(a.id)) - Number(failedEntryIds.has(b.id)));
+  // Shows that failed go last, so they cannot keep others waiting
+  const byId = new Map(ready.map((entry) => [entry.id, entry]));
+  const failed: SyncEntry[] = [];
+  for (const id of failedEntryIds) {
+    const entry = byId.get(id);
+    if (entry) failed.push(entry);
+    else failedEntryIds.delete(id);
+  }
+  return [...ready.filter((entry) => !failedEntryIds.has(entry.id)), ...failed];
 }
 
 // Only moves times forward: a later time was set by a manual change.
@@ -136,7 +144,6 @@ async function runSync(signal: AbortSignal): Promise<void> {
   const failures: string[] = [];
   let missedAnswers = 0; // In a row
   let moved = false;
-  failedEntryIds.clear();
   try {
     for (const entry of entries) {
       try {
@@ -146,10 +153,12 @@ async function runSync(signal: AbortSignal): Promise<void> {
         // An episode in progress stays in view, so that its end is not missed
         const { inProgressAt } = views;
         syncTimes.set(entry.id, inProgressAt && inProgressAt < syncedUntil ? inProgressAt : syncedUntil);
+        failedEntryIds.delete(entry.id);
       } catch (error) {
         if (signal.aborted) throw error;
         if (error instanceof PlexError && error.scope === 'server') throw error;
         failures.push(`${entry.show.title}: ${(error as Error).message}`);
+        failedEntryIds.delete(entry.id);
         failedEntryIds.add(entry.id);
         if (error instanceof PlexError && error.scope === 'noAnswer') {
           missedAnswers++;

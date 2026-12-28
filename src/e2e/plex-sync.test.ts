@@ -387,6 +387,17 @@ describe('E2E: Plex sync', () => {
     });
   });
 
+  it('does not undo a move back that is made while the sync runs', async () => {
+    const { entry, plexShow: onPlex } = await connected(8046, { counts: { 1: 5 }, episode: 3 });
+    view(onPlex, 1, 4);
+    plex.state.beforeAnswer = async (path) => {
+      if (path !== leaves('100')) return;
+      await request(app).put(`/api/watchlist/${entry.id}/episode`).send({ season: 1, episode: 2 });
+    };
+    await syncPlex();
+    expect(await position(entry.id)).toBe('S1E2 watching');
+  });
+
   describe('a slow Plex', () => {
     beforeEach(() => {
       const timeout = AbortSignal.timeout.bind(AbortSignal);
@@ -425,6 +436,30 @@ describe('E2E: Plex sync', () => {
       expect(await position(ids[2])).toBe('S1E2 watching');
     });
 
+    it('gets to every show that works, however many do not', async () => {
+      await updateSettings({ plexSyncedAt: ago(60) });
+      const ids: number[] = [];
+      for (let i = 0; i < 8; i++) {
+        const { entry } = await seedEntry({ tmdbId: 8100 + i, title: `Show ${i}`, plexSyncedAt: ago(60) });
+        const show = plexShow(`${100 + i}`, 8100 + i);
+        view(show, 1, 1);
+        plex.state.sections[1].push(show);
+        ids.push(entry.id);
+      }
+      plex.state.hangFor = [0, 1, 2, 3, 4].map((i) => leaves(`${100 + i}`));
+      for (let run = 0; run < 4; run++) await syncPlex();
+      for (const id of ids.slice(5)) expect(await position(id)).toBe('S1E2 watching');
+
+      // Healthy shows stay first, and a failed one that works again gets its turn
+      plex.state.hangFor.pop();
+      for (let run = 0; run < 3; run++) await syncPlex();
+      expect(await position(ids[4])).toBe('S1E2 watching');
+      plex.state.requests.length = 0;
+      view(plex.state.sections[1][7], 1, 2);
+      await syncPlex();
+      expect(await position(ids[7])).toBe('S1E3 watching');
+    });
+
     it('goes on when an answer comes between two that are missing', async () => {
       const ids = await threeShows(8065);
       plex.state.hangFor = [leaves('100'), leaves('300')];
@@ -453,6 +488,8 @@ describe('E2E: Plex sync', () => {
     ['has no MediaContainer', '/library/sections', {}],
     ['is null', '/library/sections', null],
     ['has no library with shows', '/library/sections', { MediaContainer: { Directory: [{ key: '9', type: 'movie' }] } }],
+    ['is a show list without its shows', '/library/sections/1/all?includeGuids=1', { MediaContainer: { size: 1 } }],
+    ['is a show list without a size', '/library/sections/1/all?includeGuids=1', { MediaContainer: { Metadata: [] } }],
     ['is a show list without MediaContainer', '/library/sections/1/all?includeGuids=1', {}],
   ])('fails when an answer %s', async (_name, path, body) => {
     const { entry } = await connected(8080);
@@ -462,6 +499,15 @@ describe('E2E: Plex sync', () => {
     expect((await getSettings()).plexSyncedAt).toEqual(before);
     expect(await syncedAt(entry.id)).toEqual(entry.plexSyncedAt);
     expect(errorLog).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts a library section that is empty', async () => {
+    const { entry, plexShow: onPlex } = await connected(8081);
+    view(onPlex, 1, 1);
+    plex.state.rawAnswers['/library/sections/2/all?includeGuids=1'] = { MediaContainer: { size: 0 } };
+    await syncPlex();
+    expect(await position(entry.id)).toBe('S1E2 watching');
+    expect(errorLog).not.toHaveBeenCalled();
   });
 
   it('keeps the position and names the show when TMDB does not list the episode', async () => {

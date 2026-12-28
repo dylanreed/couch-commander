@@ -34,6 +34,7 @@ export async function startPlexServer() {
     failFor: '', // Path that answers with an error
     hang: false,
     hangFor: [] as string[], // Paths that never answer
+    beforeAnswer: null as ((path: string) => Promise<unknown>) | null,
     rawAnswers: {} as Record<string, unknown>, // Path -> whole body
   };
   const allShows = () => Object.values(state.sections).flat();
@@ -51,6 +52,7 @@ export async function startPlexServer() {
     const section = path.match(/^\/library\/sections\/(\d+)\/all\?includeGuids=1$/);
     if (section && state.sections[section[1]]) {
       return {
+        size: state.sections[section[1]].length,
         Metadata: state.sections[section[1]].map((show) => {
           const viewed = [show, ...show.episodes].filter((e) => e.viewedAt).map((e) => seconds(e.viewedAt!));
           return {
@@ -81,8 +83,9 @@ export async function startPlexServer() {
     return null;
   }
 
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     state.requests.push(req.url!);
+    await state.beforeAnswer?.(req.url!);
     if (req.method !== 'GET') state.writes++;
     if (state.hang || state.hangFor.includes(req.url!)) return;
     if (state.status !== 200) return res.writeHead(state.status).end();

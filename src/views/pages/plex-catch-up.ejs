@@ -33,6 +33,7 @@
     </div>
     <% } else { %>
     <form method="post" action="/plex/catch-up" class="space-y-6">
+      <input type="hidden" name="loadedAt" value="<%= loadedAt %>" autocomplete="off">
       <div class="space-y-2">
         <% rows.forEach(row => { %>
         <label class="flex items-center gap-4 bg-lounge-surface rounded-xl p-4 cursor-pointer">

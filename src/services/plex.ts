@@ -43,6 +43,7 @@ interface PlexMetadata {
 }
 
 interface PlexContainer {
+  size?: number;
   machineIdentifier?: string;
   Directory?: { key: string; type: string }[];
   Metadata?: PlexMetadata[];
@@ -100,11 +101,12 @@ export async function fetchShowsByTmdbId(signal?: AbortSignal): Promise<Map<numb
   if (sections.length === 0) throw new PlexError('Plex lists no library with shows', 'server');
   const byTmdbId = new Map<number, PlexShow[]>();
   for (const section of sections) {
-    const { Metadata: shows = [] } = await plexGet(
+    const { size, Metadata: shows = [] } = await plexGet(
       `/library/sections/${encodeURIComponent(section.key)}/all?includeGuids=1`,
       LIST_TIMEOUT_MS,
       signal
     );
+    if (Number(size) !== shows.length) throw new PlexError('Plex sent an incomplete list of shows', 'request');
     for (const show of shows) {
       for (const { id } of show.Guid ?? []) {
         const match = id.match(/^tmdb:\/\/(\d+)$/);
