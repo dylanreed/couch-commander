@@ -563,6 +563,34 @@ describe('E2E: Plex sync', () => {
     });
   });
 
+  describe('Show selector of a rotation', () => {
+    async function selector() {
+      const group = await prisma.rotationGroup.create({ data: { name: 'Mix' } });
+      const { text } = await request(app).get(`/rotations/${group.id}`);
+      return text.match(/<select id="add-entry"[\s\S]*?<\/select>/)![0];
+    }
+
+    it('lists shows that are in Plex first', async () => {
+      await seedEntry({ tmdbId: 8030, title: 'Absent Show' });
+      await connected(8031, { title: 'Zebra Show' });
+      await syncPlex();
+      const [onPlex, notOnPlex] = (await selector()).split('<optgroup label="Not on Plex">');
+      expect(onPlex).toContain('<optgroup label="On Plex">');
+      expect(onPlex).toContain('Zebra Show');
+      expect(onPlex).not.toContain('Absent Show');
+      expect(notOnPlex).toContain('Absent Show');
+      expect(notOnPlex).not.toContain('Zebra Show');
+    });
+
+    it('is one plain list when Plex is not connected', async () => {
+      vi.stubEnv('PLEX_TOKEN', '');
+      await seedEntry({ tmdbId: 8032, title: 'Any Show' });
+      const html = await selector();
+      expect(html).toContain('Any Show');
+      expect(html).not.toMatch(/optgroup|plex/i);
+    });
+  });
+
   it('shows only a short line in Settings without the Plex settings', async () => {
     vi.stubEnv('PLEX_TOKEN', '');
     await seedEntry({ tmdbId: 8023 });

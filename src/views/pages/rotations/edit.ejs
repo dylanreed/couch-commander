@@ -100,8 +100,22 @@
       <div class="mt-4 flex gap-2">
         <select id="add-entry" class="flex-1 px-4 py-2.5 rounded-xl">
           <option value="">Add a show…</option>
-          <% allEntries.forEach(function(e) { %>
+          <%
+            const isOnPlex = (e) => plexLink(e.show.tmdbId, { season: e.currentSeason, episode: e.currentEpisode }) !== null;
+            const onPlex = allEntries.filter(isOnPlex);
+            const showGroups = onPlex.length === 0
+              ? [{ label: null, entries: allEntries }]
+              : [
+                  { label: 'On Plex', entries: onPlex },
+                  { label: 'Not on Plex', entries: allEntries.filter((e) => !isOnPlex(e)) },
+                ].filter((g) => g.entries.length > 0);
+          %>
+          <% showGroups.forEach(function(g) { %>
+            <% if (g.label) { %><optgroup label="<%= g.label %>"><% } %>
+            <% g.entries.forEach(function(e) { %>
             <option value="<%= e.id %>"><%= e.show.title %><%= e.show.episodeRuntime > 0 ? ` (${e.show.episodeRuntime} min)` : '' %></option>
+            <% }); %>
+            <% if (g.label) { %></optgroup><% } %>
           <% }); %>
         </select>
         <button type="button" class="btn-gold px-4 py-2.5 rounded-xl text-sm" onclick="addMember(<%= group.id %>)">Add</button>
