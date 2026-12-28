@@ -17,6 +17,7 @@ import systemApiRoutes from './routes/api/system';
 import scheduleApiRoutes from './routes/api/schedule';
 import rotationsApiRoutes from './routes/api/rotations';
 import rotationRoutes from './routes/rotations';
+import plexRoutes from './routes/plex';
 import { plexLink, startPlexSync, stopPlexSync } from './services/plexSync';
 import { apiKeyAuth } from './middleware/apiKey';
 
@@ -74,6 +75,7 @@ app.use('/watchlist', watchlistRoutes);
 app.use('/settings', settingsRoutes);
 app.use('/schedule', scheduleRoutes);
 app.use('/rotations', rotationRoutes);
+app.use('/plex', plexRoutes);
 
 // Unauthenticated ping for Docker healthchecks and load balancers
 app.get('/ping', (_req, res) => {

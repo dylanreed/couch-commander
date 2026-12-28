@@ -63,6 +63,7 @@ Couch Commander fits naturally alongside Sonarr, Radarr, and Plex. It's a schedu
 Set `PLEX_URL` and `PLEX_TOKEN` to connect a Plex server. The app only reads from Plex, never writes to it. Shows are matched by TMDB id, never by title.
 
 - **Automatic progress.** Every few minutes, the app looks for episodes that the token's owner watched since the last sync and moves those shows to the next episode. Rewatching an earlier episode or a special changes nothing. The first sync only saves the time. Settings shows the last sync and the last error.
+- **Catch-up.** Settings links to a page that lists the shows where Plex and your watchlist disagree. Tick the ones that should follow Plex and press Apply.
 - **Play buttons.** Shows that are in Plex get a button that opens the episode in Plex, or the show when Plex doesn't have the episode.
 
 Keep the token private: anyone who has it can control your Plex server. The app never logs it, stores it, or sends it to the browser.
