@@ -3,7 +3,7 @@
 
 import { prisma } from '../lib/db';
 import type { Prisma } from '@prisma/client';
-import { compareEpisodes, episodeAfter, getSeasonInfo, type EpisodeRef } from './episodes';
+import { compareEpisodes, episodeAfter, getSeasonInfoWith, type EpisodeRef } from './episodes';
 import { refreshSchedule, withScheduleLock } from './scheduler';
 import type { WatchlistEntryWithShow } from './watchlist';
 
@@ -28,7 +28,7 @@ export async function moveEntryPast(
   latest: EpisodeRef,
   watched: WatchedEpisode[] = []
 ): Promise<boolean> {
-  const { counts, ended } = await getSeasonInfo(entry.show);
+  const { counts, ended } = await getSeasonInfoWith(entry.show, latest);
   const next = episodeAfter(counts, latest);
   const finished = next.atEnd && ended;
 

@@ -90,7 +90,7 @@ interface TMDBShowDetails {
   episode_run_time: number[];
   status: string;
   first_air_date: string;
-  seasons?: { season_number: number; episode_count: number }[];
+  seasons?: { season_number: number; episode_count: number | null }[];
 }
 
 interface TMDBSeasonDetails {
@@ -179,7 +179,8 @@ export interface ShowSeasons {
 }
 
 // Episode count of each regular season. Specials (season 0) and seasons that
-// have no episodes yet are left out.
+// have no episodes yet are left out. Throws when such a season has a later one
+// with episodes, because its episodes would be skipped without notice.
 export async function getShowSeasons(tmdbId: number): Promise<ShowSeasons> {
   const apiKey = getApiKey();
   const url = `${TMDB_BASE_URL}/tv/${tmdbId}?api_key=${apiKey}`;
@@ -187,10 +188,16 @@ export async function getShowSeasons(tmdbId: number): Promise<ShowSeasons> {
   const data = await tmdbFetchJSON<TMDBShowDetails>(url);
 
   const seasonCounts: Record<number, number> = {};
-  for (const season of data.seasons ?? []) {
-    if (season.season_number > 0 && season.episode_count > 0) {
-      seasonCounts[season.season_number] = season.episode_count;
-    }
+  const seasonsWithoutCount: number[] = [];
+  for (const { season_number, episode_count } of data.seasons ?? []) {
+    if (season_number <= 0) continue;
+    if (episode_count) seasonCounts[season_number] = episode_count;
+    else seasonsWithoutCount.push(season_number);
+  }
+  const lastSeason = Math.max(0, ...Object.keys(seasonCounts).map(Number));
+  const unknownSeason = seasonsWithoutCount.find((season) => season < lastSeason);
+  if (unknownSeason) {
+    throw new Error(`TMDB has no episode count for season ${unknownSeason}`);
   }
   return {
     status: data.status,

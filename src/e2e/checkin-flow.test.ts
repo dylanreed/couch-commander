@@ -124,6 +124,34 @@ describe('E2E: check-in', () => {
     expect((await prisma.scheduledEpisode.findUniqueOrThrow({ where: { id: row.id } })).status).toBe('pending');
   });
 
+  it('does not finish a show that TMDB has brought back', async () => {
+    vi.spyOn(tmdb, 'getShowSeasons').mockResolvedValue({
+      status: 'Returning Series', totalSeasons: 3, totalEpisodes: 12, seasonCounts: { 1: 3, 2: 4, 3: 5 },
+    });
+    const { show, entry } = await seedEntry({ tmdbId: 6010, season: 2, episode: 4 });
+    await prisma.show.update({
+      where: { id: show.id }, data: { seasonsCheckedAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000) },
+    });
+    await pinToToday(entry.id);
+    const row = await scheduleEpisode(startOfDay(-1), show.id, 2, 4);
+    await request(app).post('/api/checkin').type('form').send({ [`ep_${row.id}`]: 'watched' });
+    expect(await position(entry.id)).toBe('S3E1 watching');
+    expect(await prisma.showDayAssignment.count()).toBe(1);
+  });
+
+  it('reads TMDB again when the watched episode is not in the stored seasons', async () => {
+    const seasons = vi.spyOn(tmdb, 'getShowSeasons').mockResolvedValue({
+      status: 'Returning Series', totalSeasons: 3, totalEpisodes: 12, seasonCounts: { 1: 3, 2: 4, 3: 5 },
+    });
+    const { show, entry } = await seedEntry({ tmdbId: 6011, season: 2, episode: 4 });
+    await pinToToday(entry.id);
+    const row = await scheduleEpisode(startOfDay(-1), show.id, 3, 1);
+    await request(app).post('/api/checkin').type('form').send({ [`ep_${row.id}`]: 'watched' });
+    expect(seasons).toHaveBeenCalledTimes(1);
+    expect(await position(entry.id)).toBe('S3E2 watching');
+    expect(await prisma.showDayAssignment.count()).toBe(1);
+  });
+
   it('refuses a status that is not watched or skipped', async () => {
     const { show } = await seedEntry({ tmdbId: 6009 });
     const row = await scheduleEpisode(startOfDay(-1), show.id, 1, 1);

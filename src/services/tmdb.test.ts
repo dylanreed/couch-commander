@@ -137,6 +137,32 @@ describe('TMDB Service', () => {
       expect(result.airDate).toBeNull();
     });
 
+    it.each([null, 0])('fails when a season before the last one has %s episodes', async (episode_count) => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          status: 'Returning Series', number_of_seasons: 3, number_of_episodes: 10,
+          seasons: [
+            { season_number: 1, episode_count: 5 },
+            { season_number: 2, episode_count },
+            { season_number: 3, episode_count: 5 },
+          ],
+        }),
+      });
+      await expect(getShowSeasons(12345)).rejects.toThrow('season 2');
+    });
+
+    it('leaves out an announced last season without episodes', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          status: 'Returning Series', number_of_seasons: 2, number_of_episodes: 5,
+          seasons: [{ season_number: 0, episode_count: 0 }, { season_number: 1, episode_count: 5 }, { season_number: 2, episode_count: 0 }],
+        }),
+      });
+      expect((await getShowSeasons(12345)).seasonCounts).toEqual({ 1: 5 });
+    });
+
     it('returns available false when season fetch fails', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: false,

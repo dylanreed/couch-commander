@@ -32,12 +32,16 @@ export function compareEpisodes(a: EpisodeRef, b: EpisodeRef): number {
   return a.season - b.season || a.episode - b.episode;
 }
 
+function isListed(counts: SeasonCounts, { season, episode }: EpisodeRef): boolean {
+  return episode <= (counts[season] ?? 0);
+}
+
 // Returns the position itself when it exists, else the first episode of the
 // next listed season. A position past the last season stays where it is, so it
 // picks up both episodes added to that season and a season that follows it.
 export function resolvePosition(counts: SeasonCounts, at: EpisodeRef): Position {
   const { season, episode } = at;
-  if (episode <= (counts[season] ?? 0)) return { season, episode, atEnd: false };
+  if (isListed(counts, at)) return { season, episode, atEnd: false };
 
   const laterSeasons = Object.keys(counts).map(Number).filter((n) => n > season);
   if (laterSeasons.length === 0) return { season, episode, atEnd: true };
@@ -54,8 +58,10 @@ function hasEnded(status: string): boolean {
 
 // Throws when the stored counts are missing or old and TMDB gives no answer,
 // so that callers never act on a guess.
-export async function getSeasonInfo(show: Show): Promise<SeasonInfo> {
-  const maxAge = hasEnded(show.status) ? ENDED_MAX_AGE_MS : RUNNING_MAX_AGE_MS;
+export async function getSeasonInfo(
+  show: Show,
+  maxAge = hasEnded(show.status) ? ENDED_MAX_AGE_MS : RUNNING_MAX_AGE_MS
+): Promise<SeasonInfo> {
   if (show.seasonCounts && show.seasonsCheckedAt && Date.now() - show.seasonsCheckedAt.getTime() < maxAge) {
     return { counts: JSON.parse(show.seasonCounts), ended: hasEnded(show.status) };
   }
@@ -69,6 +75,17 @@ export async function getSeasonInfo(show: Show): Promise<SeasonInfo> {
     data: { ...details, seasonCounts: JSON.stringify(seasonCounts), seasonsCheckedAt: new Date() },
   });
   return { counts: seasonCounts, ended: hasEnded(details.status) };
+}
+
+// Season data for moving a show past a watched episode. Moving can finish a
+// show, so the data is never older than a day, even for ended shows. Throws
+// when TMDB does not list the episode: the show may be numbered differently.
+export async function getSeasonInfoWith(show: Show, watched: EpisodeRef): Promise<SeasonInfo> {
+  const stored = await getSeasonInfo(show, RUNNING_MAX_AGE_MS);
+  if (isListed(stored.counts, watched)) return stored;
+  const current = await getSeasonInfo(show, 0);
+  if (isListed(current.counts, watched)) return current;
+  throw new Error(`TMDB does not list S${watched.season}E${watched.episode}`);
 }
 
 export type SeasonLookup = (show: Show) => Promise<SeasonInfo | null>;
