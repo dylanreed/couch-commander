@@ -134,6 +134,24 @@ describe('rotation flow', () => {
     expect(page.text).not.toContain('No shows currently in rotation');
   });
 
+  it('shows episode length in the rotation editor, for members and shows to add', async () => {
+    const member = await seedShow(641, 'Member Show', 50, 'queued');
+    const other = await seedShow(642, 'Other Show', 50, 'queued');
+    const unknown = await seedShow(643, 'Unknown Length Show', 50, 'queued');
+    await prisma.show.update({ where: { id: other.show.id }, data: { episodeRuntime: 58 } });
+    await prisma.show.update({ where: { id: unknown.show.id }, data: { episodeRuntime: 0 } });
+    const group = await prisma.rotationGroup.create({
+      data: { name: 'Length Mix', members: { create: { watchlistEntryId: member.entry.id, order: 0 } } },
+    });
+
+    const page = await request(app).get(`/rotations/${group.id}`);
+    expect(page.status).toBe(200);
+    expect(page.text).toContain('>Other Show (58 min)</option>');
+    expect(page.text).toContain('>Unknown Length Show</option>');
+    const members = page.text.match(/<ol id="member-list"[\s\S]*?<\/ol>/)![0];
+    expect(members).toMatch(/Member Show[\s\S]*30 min/);
+  });
+
   it('says so on /watchlist when a rotation has no day', async () => {
     const { entry } = await seedShow(621, 'Dayless Show', 50, 'queued');
     await prisma.rotationGroup.create({

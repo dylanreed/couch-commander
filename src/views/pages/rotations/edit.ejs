@@ -72,6 +72,9 @@
             <span class="flex-1 text-lounge-cream">
               <%= m.watchlistEntry.show.title %>
               <span class="text-xs text-lounge-muted ml-1">(S<%= m.watchlistEntry.currentSeason %>E<%= m.watchlistEntry.currentEpisode %>)</span>
+              <% if (m.watchlistEntry.show.episodeRuntime > 0) { %>
+                <span class="text-xs text-lounge-muted">&middot; <%= m.watchlistEntry.show.episodeRuntime %> min</span>
+              <% } %>
               <% if (m.finished) { %>
                 <span class="text-xs text-lounge-muted">&middot; finished</span>
                 <button type="button" class="ml-2 text-xs text-lounge-gold hover:text-lounge-gold-dim transition-colors" onclick="revive(<%= group.id %>, <%= m.id %>)">Revive</button>
@@ -98,7 +101,7 @@
         <select id="add-entry" class="flex-1 px-4 py-2.5 rounded-xl">
           <option value="">Add a show…</option>
           <% allEntries.forEach(function(e) { %>
-            <option value="<%= e.id %>"><%= e.show.title %></option>
+            <option value="<%= e.id %>"><%= e.show.title %><%= e.show.episodeRuntime > 0 ? ` (${e.show.episodeRuntime} min)` : '' %></option>
           <% }); %>
         </select>
         <button type="button" class="btn-gold px-4 py-2.5 rounded-xl text-sm" onclick="addMember(<%= group.id %>)">Add</button>
