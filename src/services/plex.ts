@@ -3,7 +3,9 @@
 
 import type { EpisodeRef } from './episodes';
 
-const PLEX_TIMEOUT_MS = 10_000;
+// A busy disk can hold up a list that Plex has not cached for many seconds
+const LIST_TIMEOUT_MS = 60_000;
+const EPISODES_TIMEOUT_MS = 30_000;
 
 export interface PlexShow {
   ratingKey: string;
@@ -15,13 +17,15 @@ export interface PlexShow {
 export interface PlexEpisode extends EpisodeRef {
   ratingKey: string;
   watched: boolean;
+  inProgress: boolean; // Started and not finished, so not watched
   viewedAt: Date | null;
 }
 
 // The message is safe to log and to show: it never holds the token or address.
 export class PlexError extends Error {
-  // True when only this one request failed, so others may still work
-  constructor(message: string, readonly oneRequest = false) {
+  // server: no request can work. noAnswer: Plex was too slow or not there.
+  // request: Plex works, but this one request failed.
+  constructor(message: string, readonly scope: 'server' | 'noAnswer' | 'request') {
     super(message);
   }
 }
@@ -35,6 +39,7 @@ interface PlexMetadata {
   parentIndex?: number;
   index?: number;
   viewCount?: number;
+  viewOffset?: number;
 }
 
 interface PlexContainer {
@@ -47,8 +52,8 @@ export function isPlexConfigured(): boolean {
   return Boolean(process.env.PLEX_URL && process.env.PLEX_TOKEN);
 }
 
-async function plexGet(path: string, signal?: AbortSignal): Promise<PlexContainer> {
-  const timeout = AbortSignal.timeout(PLEX_TIMEOUT_MS);
+async function plexGet(path: string, timeoutMs: number, signal?: AbortSignal): Promise<PlexContainer> {
+  const timeout = AbortSignal.timeout(timeoutMs);
   let response: Response;
   let body: string;
   try {
@@ -60,14 +65,21 @@ async function plexGet(path: string, signal?: AbortSignal): Promise<PlexContaine
     });
     body = await response.text();
   } catch {
-    throw new PlexError(timeout.aborted ? 'Plex did not answer in time' : 'Plex could not be reached');
+    const isTooSlow = timeout.aborted || signal?.reason?.name === 'TimeoutError';
+    throw new PlexError(isTooSlow ? 'Plex did not answer in time' : 'Plex could not be reached', 'noAnswer');
   }
-  if (response.status === 401) throw new PlexError('Plex refused the token');
-  if (!response.ok) throw new PlexError(`Plex answered with HTTP ${response.status}`, true);
+  if (response.status === 401) throw new PlexError('Plex refused the token', 'server');
+  if (!response.ok) throw new PlexError(`Plex answered with HTTP ${response.status}`, 'request');
+  const container = parseContainer(body);
+  if (!container) throw new PlexError('Plex sent an answer that could not be read', 'request');
+  return container;
+}
+
+function parseContainer(body: string): PlexContainer | null {
   try {
-    return JSON.parse(body).MediaContainer ?? {};
+    return JSON.parse(body)?.MediaContainer ?? null;
   } catch {
-    throw new PlexError('Plex sent an answer that is not JSON', true);
+    return null;
   }
 }
 
@@ -76,18 +88,21 @@ function toDate(seconds: number | undefined): Date | null {
 }
 
 export async function fetchMachineIdentifier(signal?: AbortSignal): Promise<string> {
-  const { machineIdentifier } = await plexGet('/identity', signal);
-  if (!machineIdentifier) throw new PlexError('Plex sent no server identifier');
+  const { machineIdentifier } = await plexGet('/identity', LIST_TIMEOUT_MS, signal);
+  if (!machineIdentifier) throw new PlexError('Plex sent no server identifier', 'server');
   return machineIdentifier;
 }
 
 // All shows by TMDB id. A show can be in more than one library section.
 export async function fetchShowsByTmdbId(signal?: AbortSignal): Promise<Map<number, PlexShow[]>> {
-  const { Directory: sections = [] } = await plexGet('/library/sections', signal);
+  const { Directory = [] } = await plexGet('/library/sections', LIST_TIMEOUT_MS, signal);
+  const sections = Directory.filter((s) => s.type === 'show');
+  if (sections.length === 0) throw new PlexError('Plex lists no library with shows', 'server');
   const byTmdbId = new Map<number, PlexShow[]>();
-  for (const section of sections.filter((s) => s.type === 'show')) {
+  for (const section of sections) {
     const { Metadata: shows = [] } = await plexGet(
       `/library/sections/${encodeURIComponent(section.key)}/all?includeGuids=1`,
+      LIST_TIMEOUT_MS,
       signal
     );
     for (const show of shows) {
@@ -114,6 +129,7 @@ export async function fetchShowsByTmdbId(signal?: AbortSignal): Promise<Map<numb
 export async function fetchEpisodes(ratingKey: string, signal?: AbortSignal): Promise<PlexEpisode[]> {
   const { Metadata: episodes = [] } = await plexGet(
     `/library/metadata/${encodeURIComponent(ratingKey)}/allLeaves`,
+    EPISODES_TIMEOUT_MS,
     signal
   );
   return episodes
@@ -122,7 +138,8 @@ export async function fetchEpisodes(ratingKey: string, signal?: AbortSignal): Pr
       ratingKey: String(e.ratingKey),
       season: Number(e.parentIndex),
       episode: Number(e.index),
-      watched: Number(e.viewCount ?? 0) > 0,
+      watched: Number(e.viewCount ?? 0) > 0 && !e.viewOffset,
+      inProgress: Number(e.viewOffset ?? 0) > 0,
       viewedAt: toDate(e.lastViewedAt),
     }));
 }

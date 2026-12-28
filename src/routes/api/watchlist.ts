@@ -224,6 +224,7 @@ router.put('/:id/episode', async (req, res) => {
       data: {
         currentSeason: seasonNum,
         currentEpisode: episodeNum,
+        plexSyncedAt: new Date(), // Earlier views in Plex must not undo this
       },
       include: { show: true },
     });

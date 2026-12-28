@@ -41,6 +41,7 @@ model WatchlistEntry {
   modeOverride  String?   // "sequential", "roundrobin", or null for default
   active        Boolean   @default(true)
   status        String    @default("queued")  // queued, watching, finished, dropped
+  plexSyncedAt  DateTime? // Views in Plex before this time are already dealt with
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 

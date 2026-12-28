@@ -2,7 +2,7 @@
 // ABOUTME: Keeps what Plex holds in memory, so pages can link to it without a request.
 
 import { prisma } from '../lib/db';
-import type { EpisodeRef } from './episodes';
+import { compareEpisodes, type EpisodeRef } from './episodes';
 import {
   fetchEpisodes,
   fetchMachineIdentifier,
@@ -15,14 +15,21 @@ import {
 import { recordWatched, type WatchedEpisode } from './progress';
 import { refreshSchedule } from './scheduler';
 import { getSettings, updateSettings } from './settings';
+import type { WatchlistEntryWithShow } from './watchlist';
 
 const DEFAULT_SYNC_MINUTES = 5;
 const MAX_SYNC_MINUTES = 24 * 60;
+// Views are read again this far back, in case the clocks of Plex and this app
+// differ. Reading a view twice changes nothing.
+const CLOCK_MARGIN_MS = 2 * 60_000;
+const MAX_MISSED_ANSWERS = 2;
 
 let machineIdentifier: string | null = null;
 let showsByTmdbId = new Map<number, PlexShow[]>();
 // Plex key of each episode, by show key. Read again when the episode count changes.
 const episodeKeys = new Map<string, { episodeCount: number; keys: Map<string, string> }>();
+
+const failedEntryIds = new Set<number>();
 
 let lastError: { message: string; at: Date } | null = null;
 let currentRun: Promise<void> | null = null;
@@ -40,57 +47,125 @@ function rememberEpisodes(show: PlexShow, episodes: PlexEpisode[]): void {
   });
 }
 
-// Watched episodes of one show since the last sync. Asks Plex for the episode
+interface RecentViews {
+  watched: WatchedEpisode[];
+  // Time of the oldest episode that is still in progress, if any
+  inProgressAt: Date | null;
+  askedPlex: boolean;
+}
+
+// What was viewed of one show since its last sync. Asks Plex for the episode
 // list only when the show was viewed since then or its episodes changed.
-async function viewedSince(since: Date | null, shows: PlexShow[], signal: AbortSignal): Promise<WatchedEpisode[]> {
-  const viewed: WatchedEpisode[] = [];
+async function readRecentViews(entry: SyncEntry, shows: PlexShow[], signal: AbortSignal): Promise<RecentViews> {
+  const since = entry.plexSyncedAt;
+  const position = { season: entry.currentSeason, episode: entry.currentEpisode };
+  const views: RecentViews = { watched: [], inProgressAt: null, askedPlex: false };
   for (const show of shows) {
-    const wasViewed =
-      since !== null && show.watchedCount > 0 && !(show.lastViewedAt && show.lastViewedAt < since);
+    const wasViewed = show.lastViewedAt ? show.lastViewedAt >= since : show.watchedCount > 0;
     if (!wasViewed && episodeKeys.get(show.ratingKey)?.episodeCount === show.episodeCount) continue;
 
     const episodes = await fetchEpisodes(show.ratingKey, signal);
     rememberEpisodes(show, episodes);
-    if (!since) continue;
-    for (const { season, episode, watched, viewedAt } of episodes) {
-      if (watched && viewedAt && viewedAt >= since) viewed.push({ season, episode, viewedAt });
+    views.askedPlex = true;
+    for (const { season, episode, watched, inProgress, viewedAt } of episodes) {
+      if (!viewedAt || viewedAt < since || compareEpisodes({ season, episode }, position) < 0) continue;
+      if (watched) views.watched.push({ season, episode, viewedAt });
+      if (inProgress && !(views.inProgressAt && views.inProgressAt < viewedAt)) views.inProgressAt = viewedAt;
     }
   }
-  return viewed;
+  return views;
+}
+
+type SyncEntry = WatchlistEntryWithShow & { plexSyncedAt: Date };
+
+// Entries to sync, each with the time from which views count. Nothing before
+// the first connection counts, nor before the show was added to the watchlist.
+async function loadEntries(startedAt: Date): Promise<SyncEntry[]> {
+  const { plexSyncedAt: lastSyncedAt } = await getSettings();
+  if (!lastSyncedAt) {
+    await prisma.watchlistEntry.updateMany({ data: { plexSyncedAt: startedAt } });
+    await updateSettings({ plexSyncedAt: startedAt });
+  }
+
+  const entries = await prisma.watchlistEntry.findMany({
+    where: { status: { not: 'dropped' } },
+    include: { show: true },
+  });
+  const ready: SyncEntry[] = [];
+  for (const entry of entries) {
+    let { plexSyncedAt } = entry;
+    if (!plexSyncedAt) {
+      plexSyncedAt = new Date(Math.max(entry.createdAt.getTime(), (lastSyncedAt ?? startedAt).getTime()));
+      await prisma.watchlistEntry.updateMany({
+        where: { id: entry.id, plexSyncedAt: null },
+        data: { plexSyncedAt },
+      });
+    }
+    ready.push({ ...entry, plexSyncedAt });
+  }
+  // Shows that failed last time go last, so they cannot keep others waiting
+  return ready.sort((a, b) => Number(failedEntryIds.has(a.id)) - Number(failedEntryIds.has(b.id)));
+}
+
+// Only moves times forward: a later time was set by a manual change.
+async function saveSyncTimes(times: Map<number, Date>): Promise<void> {
+  const idsByTime = new Map<number, number[]>();
+  for (const [id, time] of times) {
+    idsByTime.set(time.getTime(), [...(idsByTime.get(time.getTime()) ?? []), id]);
+  }
+  for (const [time, ids] of idsByTime) {
+    const plexSyncedAt = new Date(time);
+    await prisma.watchlistEntry.updateMany({
+      where: { id: { in: ids }, plexSyncedAt: { lt: plexSyncedAt } },
+      data: { plexSyncedAt },
+    });
+  }
 }
 
 async function runSync(signal: AbortSignal): Promise<void> {
   // Plex stores whole seconds. Taking the start of the run means that a view
   // during the run is found by the next one.
   const startedAt = new Date(Math.floor(Date.now() / 1000) * 1000);
-  const { plexSyncedAt } = await getSettings();
+  const syncedUntil = new Date(startedAt.getTime() - CLOCK_MARGIN_MS);
 
   machineIdentifier ??= await fetchMachineIdentifier(signal);
   showsByTmdbId = await fetchShowsByTmdbId(signal);
 
-  const entries = await prisma.watchlistEntry.findMany({
-    where: { status: { not: 'dropped' } },
-    include: { show: true },
-  });
-
+  const entries = await loadEntries(startedAt);
+  const syncTimes = new Map<number, Date>();
   const failures: string[] = [];
+  let missedAnswers = 0; // In a row
   let moved = false;
+  failedEntryIds.clear();
   try {
     for (const entry of entries) {
       try {
-        const viewed = await viewedSince(plexSyncedAt, showsByTmdbId.get(entry.show.tmdbId) ?? [], signal);
-        if (viewed.length > 0 && (await recordWatched(entry.id, viewed))) moved = true;
+        const views = await readRecentViews(entry, showsByTmdbId.get(entry.show.tmdbId) ?? [], signal);
+        if (views.askedPlex) missedAnswers = 0;
+        if (views.watched.length > 0 && (await recordWatched(entry.id, views.watched))) moved = true;
+        // An episode in progress stays in view, so that its end is not missed
+        const { inProgressAt } = views;
+        syncTimes.set(entry.id, inProgressAt && inProgressAt < syncedUntil ? inProgressAt : syncedUntil);
       } catch (error) {
-        if (error instanceof PlexError && !error.oneRequest) throw error;
+        if (signal.aborted) throw error;
+        if (error instanceof PlexError && error.scope === 'server') throw error;
         failures.push(`${entry.show.title}: ${(error as Error).message}`);
+        failedEntryIds.add(entry.id);
+        if (error instanceof PlexError && error.scope === 'noAnswer') {
+          missedAnswers++;
+          if (missedAnswers === MAX_MISSED_ANSWERS) throw new Error(failures.join('; '));
+        } else if (error instanceof PlexError) {
+          missedAnswers = 0;
+        }
       }
     }
   } finally {
+    await saveSyncTimes(syncTimes);
     if (moved) await refreshSchedule();
   }
 
-  if (failures.length > 0) throw new Error(failures.join('; '));
   await updateSettings({ plexSyncedAt: startedAt });
+  if (failures.length > 0) throw new Error(failures.join('; '));
 }
 
 // Runs one sync, or joins the one that is already running. Never throws.
@@ -137,6 +212,7 @@ export async function stopPlexSync(): Promise<void> {
   machineIdentifier = null;
   showsByTmdbId = new Map();
   episodeKeys.clear();
+  failedEntryIds.clear();
   lastError = null;
 }
 

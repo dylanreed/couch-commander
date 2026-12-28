@@ -35,6 +35,12 @@ async function position(entryId: number) {
   return `S${entry.currentSeason}E${entry.currentEpisode} ${entry.status}`;
 }
 
+async function syncedAt(entryId: number) {
+  return (await prisma.watchlistEntry.findUniqueOrThrow({ where: { id: entryId } })).plexSyncedAt;
+}
+
+const leaves = (ratingKey: string) => `/library/metadata/${ratingKey}/allLeaves`;
+
 describe('E2E: Plex sync', () => {
   let plex: Awaited<ReturnType<typeof startPlexServer>>;
   let errorLog: ReturnType<typeof vi.spyOn>;
@@ -59,7 +65,7 @@ describe('E2E: Plex sync', () => {
   // A show that was synced an hour ago, so newer views count.
   async function connected(tmdbId: number, options: Partial<Parameters<typeof seedEntry>[0]> = {}) {
     await updateSettings({ plexSyncedAt: ago(60) });
-    const seeded = await seedEntry({ tmdbId, ...options });
+    const seeded = await seedEntry({ tmdbId, plexSyncedAt: ago(60), ...options });
     const show = plexShow('100', tmdbId, options.counts);
     plex.state.sections[1].push(show);
     return { ...seeded, plexShow: show };
@@ -147,7 +153,7 @@ describe('E2E: Plex sync', () => {
   it('leaves dropped shows, and Plex shows without a TMDB id, alone', async () => {
     const { entry, plexShow: onPlex } = await connected(8009, { status: 'dropped' });
     view(onPlex, 1, 1);
-    const same = await seedEntry({ tmdbId: 8010, title: 'Plex 200' });
+    const same = await seedEntry({ tmdbId: 8010, title: 'Plex 200', plexSyncedAt: ago(60) });
     const noId = plexShow('200', null);
     view(noId, 1, 1);
     plex.state.sections[2].push(noId);
@@ -162,7 +168,7 @@ describe('E2E: Plex sync', () => {
     const { entry, plexShow: onPlex } = await connected(8011);
     view(onPlex, 1, 1);
     await syncPlex();
-    await updateSettings({ plexSyncedAt: ago(60) });
+    await prisma.watchlistEntry.update({ where: { id: entry.id }, data: { plexSyncedAt: ago(60) } });
     await syncPlex();
     expect(await position(entry.id)).toBe('S1E2 watching');
   });
@@ -222,19 +228,30 @@ describe('E2E: Plex sync', () => {
   });
 
   it('still moves the other shows when one cannot be read', async () => {
-    const { plexShow: broken } = await connected(8015);
+    const { entry, plexShow: broken } = await connected(8015, { title: 'Broken Show' });
     view(broken, 1, 1);
     plex.state.failFor = '/library/metadata/100/allLeaves';
-    const other = await seedEntry({ tmdbId: 8016 });
+    const other = await seedEntry({ tmdbId: 8016, plexSyncedAt: ago(60) });
     const onPlex = plexShow('300', 8016);
     view(onPlex, 1, 1);
     plex.state.sections[2].push(onPlex);
-    const before = (await getSettings()).plexSyncedAt;
 
     await syncPlex();
     expect(await position(other.entry.id)).toBe('S1E2 watching');
-    expect((await getSettings()).plexSyncedAt).toEqual(before);
+    expect(await syncedAt(entry.id)).toEqual(entry.plexSyncedAt);
+    expect((await syncedAt(other.entry.id))! > entry.plexSyncedAt!).toBe(true);
     expect(errorLog).toHaveBeenCalledTimes(1);
+    expect((await getPlexStatus()).lastError?.message).toContain('Broken Show');
+
+    // Only the failing show is read again
+    plex.state.requests.length = 0;
+    view(onPlex, 1, 1, ago(30));
+    await syncPlex();
+    expect(plex.state.requests.filter((r) => r.includes('allLeaves'))).toEqual(['/library/metadata/100/allLeaves']);
+
+    plex.state.failFor = '';
+    await syncPlex();
+    expect(await position(entry.id)).toBe('S1E2 watching');
   });
 
   it('keeps the position and the sync time when TMDB cannot be reached', async () => {
@@ -242,11 +259,221 @@ describe('E2E: Plex sync', () => {
     await prisma.show.update({ where: { id: show.id }, data: { seasonsCheckedAt: null } });
     vi.spyOn(tmdb, 'getShowSeasons').mockRejectedValue(new Error('TMDB API error: 500'));
     view(onPlex, 1, 1);
-    const before = (await getSettings()).plexSyncedAt;
     await syncPlex();
     expect(await position(entry.id)).toBe('S1E1 watching');
-    expect((await getSettings()).plexSyncedAt).toEqual(before);
+    expect(await syncedAt(entry.id)).toEqual(entry.plexSyncedAt);
     expect((await getPlexStatus()).lastError?.message).toContain('TMDB API error: 500');
+  });
+
+  describe('an episode in progress', () => {
+    const start = (show: PlexTestShow, episode: number, viewedAt = ago(1)) =>
+      Object.assign(show.episodes[episode - 1], { viewedAt, viewOffset: 60_000 });
+
+    it('does not count, also when it was watched before', async () => {
+      const { entry, plexShow: onPlex } = await connected(8030);
+      onPlex.episodes[0].viewCount = 1;
+      start(onPlex, 1);
+      await syncPlex();
+      expect(await position(entry.id)).toBe('S1E1 watching');
+    });
+
+    it.each([0, 1])('counts when it is finished later, even with the same time (%i views before)', async (viewCount) => {
+      const { entry, plexShow: onPlex } = await connected(8031);
+      onPlex.episodes[0].viewCount = viewCount;
+      start(onPlex, 1, ago(30));
+      await syncPlex();
+      await syncPlex();
+      expect(await position(entry.id)).toBe('S1E1 watching');
+
+      onPlex.episodes[0].viewOffset = undefined;
+      onPlex.episodes[0].viewCount = viewCount + 1;
+      await syncPlex();
+      expect(await position(entry.id)).toBe('S1E2 watching');
+    });
+
+    it('does not hold back the finished episode before it', async () => {
+      const { entry, plexShow: onPlex } = await connected(8032);
+      view(onPlex, 1, 1, ago(40));
+      start(onPlex, 2);
+      await syncPlex();
+      expect(await position(entry.id)).toBe('S1E2 watching');
+    });
+
+    it('is not kept open when it lies before the position', async () => {
+      const { entry, plexShow: onPlex } = await connected(8033, { season: 2 });
+      start(onPlex, 1, ago(30));
+      await syncPlex();
+      expect((await syncedAt(entry.id))! > ago(5)).toBe(true);
+    });
+  });
+
+  it('ignores a show with a viewing time that no episode has', async () => {
+    const { entry, plexShow: onPlex } = await connected(8034);
+    onPlex.viewedAt = ago(1);
+    await syncPlex();
+    expect(await position(entry.id)).toBe('S1E1 watching');
+    expect(errorLog).not.toHaveBeenCalled();
+  });
+
+  describe('sync times', () => {
+    it('saves the first connection even when an episode list fails', async () => {
+      const { entry } = await seedEntry({ tmdbId: 8040 });
+      const show = plexShow('100', 8040);
+      view(show, 1, 1);
+      plex.state.sections[1].push(show);
+      plex.state.failFor = leaves('100');
+      await syncPlex();
+      expect((await getSettings()).plexSyncedAt).not.toBeNull();
+
+      plex.state.failFor = '';
+      await syncPlex();
+      expect(await position(entry.id)).toBe('S1E1 watching');
+    });
+
+    it('does not use views from before a show was added to the watchlist', async () => {
+      await updateSettings({ plexSyncedAt: ago(60) });
+      const { entry } = await seedEntry({ tmdbId: 8041 });
+      await prisma.watchlistEntry.update({ where: { id: entry.id }, data: { createdAt: ago(10) } });
+      const show = plexShow('100', 8041);
+      view(show, 1, 1, ago(20));
+      plex.state.sections[1].push(show);
+      await syncPlex();
+      await syncPlex();
+      expect(await position(entry.id)).toBe('S1E1 watching');
+    });
+
+    it('uses views from after a show was added, also after a failed first try', async () => {
+      await updateSettings({ plexSyncedAt: ago(60) });
+      const { entry } = await seedEntry({ tmdbId: 8042 });
+      await prisma.watchlistEntry.update({ where: { id: entry.id }, data: { createdAt: ago(10) } });
+      const show = plexShow('100', 8042);
+      view(show, 1, 1, ago(5));
+      plex.state.sections[1].push(show);
+      plex.state.failFor = leaves('100');
+      await syncPlex();
+      plex.state.failFor = '';
+      await syncPlex();
+      expect(await position(entry.id)).toBe('S1E2 watching');
+    });
+
+    it('goes on from the last sync when entries have no time of their own yet', async () => {
+      await updateSettings({ plexSyncedAt: ago(30) });
+      const { entry } = await seedEntry({ tmdbId: 8043 });
+      await prisma.watchlistEntry.update({ where: { id: entry.id }, data: { createdAt: ago(5000) } });
+      const show = plexShow('100', 8043, { 1: 5 });
+      view(show, 1, 4, ago(40));
+      view(show, 1, 2, ago(20));
+      plex.state.sections[1].push(show);
+      await syncPlex();
+      expect(await position(entry.id)).toBe('S1E3 watching');
+    });
+
+    it('finds a view that Plex stamped a minute before the last sync', async () => {
+      const { entry, plexShow: onPlex } = await connected(8044);
+      await syncPlex();
+      view(onPlex, 1, 1, ago(1));
+      await syncPlex();
+      expect(await position(entry.id)).toBe('S1E2 watching');
+    });
+
+    it('does not undo a manual move back', async () => {
+      const { entry, plexShow: onPlex } = await connected(8045, { counts: { 1: 5 } });
+      view(onPlex, 1, 3, ago(1));
+      await syncPlex();
+      expect(await position(entry.id)).toBe('S1E4 watching');
+      await request(app).put(`/api/watchlist/${entry.id}/episode`).send({ season: 1, episode: 2 });
+      await syncPlex();
+      expect(await position(entry.id)).toBe('S1E2 watching');
+    });
+  });
+
+  describe('a slow Plex', () => {
+    beforeEach(() => {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeout(150));
+    });
+
+    async function threeShows(first: number) {
+      await updateSettings({ plexSyncedAt: ago(60) });
+      const ids = [];
+      for (const i of [0, 1, 2]) {
+        const { entry } = await seedEntry({ tmdbId: first + i, title: `Show ${i}`, plexSyncedAt: ago(60) });
+        const show = plexShow(`${100 * (i + 1)}`, first + i);
+        view(show, 1, 1);
+        plex.state.sections[1].push(show);
+        ids.push(entry.id);
+      }
+      return ids;
+    }
+
+    it('goes on after one episode list that does not answer', async () => {
+      const ids = await threeShows(8050);
+      plex.state.hangFor = [leaves('100')];
+      await syncPlex();
+      expect(await Promise.all(ids.map(position))).toEqual(['S1E1 watching', 'S1E2 watching', 'S1E2 watching']);
+      expect((await getPlexStatus()).lastError?.message).toBe('Show 0: Plex did not answer in time');
+    });
+
+    it('stops after two in a row, and starts with the other shows next time', async () => {
+      const ids = await threeShows(8060);
+      plex.state.hangFor = [leaves('100'), leaves('200')];
+      const before = (await getSettings()).plexSyncedAt;
+      await syncPlex();
+      expect(plex.state.requests.filter((r) => r.includes('allLeaves'))).toHaveLength(2);
+      expect((await getSettings()).plexSyncedAt).toEqual(before);
+      await syncPlex();
+      expect(await position(ids[2])).toBe('S1E2 watching');
+    });
+
+    it('goes on when an answer comes between two that are missing', async () => {
+      const ids = await threeShows(8065);
+      plex.state.hangFor = [leaves('100'), leaves('300')];
+      const extra = await seedEntry({ tmdbId: 8068, plexSyncedAt: ago(60) });
+      const show = plexShow('400', 8068);
+      view(show, 1, 1);
+      plex.state.sections[2].push(show);
+      await syncPlex();
+      expect(await position(ids[1])).toBe('S1E2 watching');
+      expect(await position(extra.entry.id)).toBe('S1E2 watching');
+    });
+
+    it('does not slow down the pages', async () => {
+      await connected(8070);
+      plex.state.hang = true;
+      const run = syncPlex();
+      for (const page of ['/', '/schedule', '/watchlist', '/settings']) {
+        expect((await request(app).get(page)).status).toBe(200);
+      }
+      expect(await Promise.race([run.then(() => 'sync'), Promise.resolve('pages')])).toBe('pages');
+      await run;
+    });
+  });
+
+  it.each([
+    ['has no MediaContainer', '/library/sections', {}],
+    ['is null', '/library/sections', null],
+    ['has no library with shows', '/library/sections', { MediaContainer: { Directory: [{ key: '9', type: 'movie' }] } }],
+    ['is a show list without MediaContainer', '/library/sections/1/all?includeGuids=1', {}],
+  ])('fails when an answer %s', async (_name, path, body) => {
+    const { entry } = await connected(8080);
+    plex.state.rawAnswers[path] = body;
+    const before = (await getSettings()).plexSyncedAt;
+    await syncPlex();
+    expect((await getSettings()).plexSyncedAt).toEqual(before);
+    expect(await syncedAt(entry.id)).toEqual(entry.plexSyncedAt);
+    expect(errorLog).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the position and names the show when TMDB does not list the episode', async () => {
+    const seasons = vi.spyOn(tmdb, 'getShowSeasons').mockResolvedValue({
+      status: 'Ended', totalSeasons: 2, totalEpisodes: 7, seasonCounts: { 1: 3, 2: 4 },
+    });
+    const { entry, plexShow: onPlex } = await connected(8090, { title: 'Other Numbers', season: 2, episode: 4 });
+    onPlex.episodes.push({ season: 3, episode: 1, viewCount: 1, viewedAt: ago(1) });
+    await syncPlex();
+    expect(seasons).toHaveBeenCalledTimes(1);
+    expect(await position(entry.id)).toBe('S2E4 watching');
+    expect((await request(app).get('/settings')).text).toContain('Other Numbers: TMDB does not list S3E1');
   });
 
   it('starts by itself, and stops at once while Plex does not answer', async () => {

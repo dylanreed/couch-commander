@@ -29,6 +29,7 @@ interface SeedOptions {
   season?: number;
   episode?: number;
   runtime?: number;
+  plexSyncedAt?: Date;
 }
 
 export async function seedEntry(options: SeedOptions) {
@@ -51,6 +52,7 @@ export async function seedEntry(options: SeedOptions) {
       status: options.status ?? 'watching',
       currentSeason: options.season ?? 1,
       currentEpisode: options.episode ?? 1,
+      plexSyncedAt: options.plexSyncedAt,
     },
   });
   return { show, entry };

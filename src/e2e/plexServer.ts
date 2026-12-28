@@ -12,6 +12,7 @@ export interface PlexTestEpisode {
   episode: number;
   viewCount?: number;
   viewedAt?: Date;
+  viewOffset?: number;
 }
 
 export interface PlexTestShow {
@@ -19,6 +20,7 @@ export interface PlexTestShow {
   title: string;
   guids: string[];
   episodes: PlexTestEpisode[];
+  viewedAt?: Date; // A time that no episode explains
 }
 
 const seconds = (date: Date) => Math.floor(date.getTime() / 1000);
@@ -31,6 +33,8 @@ export async function startPlexServer() {
     status: 200, // Any other value is returned for every request
     failFor: '', // Path that answers with an error
     hang: false,
+    hangFor: [] as string[], // Paths that never answer
+    rawAnswers: {} as Record<string, unknown>, // Path -> whole body
   };
   const allShows = () => Object.values(state.sections).flat();
 
@@ -48,7 +52,7 @@ export async function startPlexServer() {
     if (section && state.sections[section[1]]) {
       return {
         Metadata: state.sections[section[1]].map((show) => {
-          const viewed = show.episodes.filter((e) => e.viewedAt).map((e) => seconds(e.viewedAt!));
+          const viewed = [show, ...show.episodes].filter((e) => e.viewedAt).map((e) => seconds(e.viewedAt!));
           return {
             ratingKey: show.ratingKey,
             title: show.title,
@@ -69,6 +73,7 @@ export async function startPlexServer() {
           parentIndex: e.season,
           index: e.episode,
           ...(e.viewCount ? { viewCount: e.viewCount } : {}),
+          ...(e.viewOffset ? { viewOffset: e.viewOffset } : {}),
           ...(e.viewedAt ? { lastViewedAt: seconds(e.viewedAt) } : {}),
         })),
       };
@@ -79,10 +84,11 @@ export async function startPlexServer() {
   const server = http.createServer((req, res) => {
     state.requests.push(req.url!);
     if (req.method !== 'GET') state.writes++;
-    if (state.hang) return;
+    if (state.hang || state.hangFor.includes(req.url!)) return;
     if (state.status !== 200) return res.writeHead(state.status).end();
     if (req.headers['x-plex-token'] !== PLEX_TOKEN) return res.writeHead(401).end();
     if (req.headers.accept !== 'application/json') return res.writeHead(200).end('<MediaContainer/>');
+    if (req.url! in state.rawAnswers) return res.writeHead(200).end(JSON.stringify(state.rawAnswers[req.url!]));
     const body = req.url === state.failFor ? null : answer(req.url!);
     if (!body) return res.writeHead(404).end();
     res.writeHead(200, { 'Content-Type': 'application/json' });
