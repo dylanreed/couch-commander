@@ -265,8 +265,10 @@ describe('E2E: Plex sync', () => {
       `https://app.plex.tv/desktop/#!/server/${MACHINE_ID}/details?key=%2Flibrary%2Fmetadata%2F${ratingKey}`;
 
     it('opens the episode on every page', async () => {
-      const { show } = await connected(8020, { episode: 2 });
-      await scheduleEpisode(startOfDay(), show.id, 1, 2);
+      const { entry } = await connected(8020, { episode: 2 });
+      await prisma.showDayAssignment.create({
+        data: { watchlistEntryId: entry.id, dayOfWeek: startOfDay().getDay() },
+      });
       await syncPlex();
       for (const page of ['/', '/schedule', '/watchlist']) {
         const res = await request(app).get(page);
