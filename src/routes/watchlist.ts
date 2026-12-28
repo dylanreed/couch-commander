@@ -3,6 +3,7 @@
 
 import { Router, Response } from 'express';
 import { prisma } from '../lib/db';
+import { isPlexConfigured } from '../services/plex';
 
 const router = Router();
 
@@ -70,6 +71,7 @@ router.get('/', async (_req, res) => {
       queued,
       rotations,
       activeRotations,
+      plexConnected: isPlexConfigured(),
     });
   } catch (error) {
     console.error('Watchlist page error:', error);

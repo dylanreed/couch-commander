@@ -40,7 +40,7 @@ export interface CatchUpResult {
   failed: string[];
 }
 
-async function fetchAllEpisodes(shows: PlexShow[], signal: AbortSignal): Promise<PlexEpisode[]> {
+export async function fetchAllEpisodes(shows: PlexShow[], signal: AbortSignal): Promise<PlexEpisode[]> {
   // The same show in two library sections counts each episode once
   const episodes = new Map<string, PlexEpisode>();
   for (const show of shows) {

@@ -99,6 +99,9 @@ async function updateEpisode(entryId) {
            hx-trigger="keyup changed delay:300ms"
            hx-target="#search-results">
     <div id="search-results" class="mt-4"></div>
+    <% if (plexConnected) { %>
+    <p class="mt-4 text-sm"><a href="/plex/add" class="text-lounge-gold hover:underline">Pick from the shows in Plex</a></p>
+    <% } %>
   </div>
 
   <%

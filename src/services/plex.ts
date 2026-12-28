@@ -24,6 +24,8 @@ const SHOW_PARTS: ShowPart[] = [
 export interface PlexShow {
   id: string; // Differs between a whole show and a part of it
   ratingKey: string;
+  title: string;
+  year: number | null;
   part?: ShowPart;
   episodeCount: number;
   watchedCount: number;
@@ -48,6 +50,8 @@ export class PlexError extends Error {
 
 interface PlexMetadata {
   ratingKey: string;
+  title?: string;
+  year?: number;
   Guid?: { id: string }[];
   leafCount?: number;
   viewedLeafCount?: number;
@@ -131,6 +135,8 @@ export async function fetchShowsByTmdbId(signal?: AbortSignal): Promise<Map<numb
         const whole: PlexShow = {
           id: String(show.ratingKey),
           ratingKey: String(show.ratingKey),
+          title: show.title ?? '',
+          year: show.year ?? null,
           episodeCount: Number(show.leafCount ?? 0),
           watchedCount: Number(show.viewedLeafCount ?? 0),
           lastViewedAt: toDate(show.lastViewedAt),
