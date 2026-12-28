@@ -133,7 +133,7 @@ async function updateEpisode(entryId) {
 
     <% if (watching.length === 0) { %>
     <div class="bg-lounge-surface rounded-2xl p-8 text-center border border-lounge-border">
-      <p class="text-lounge-muted">No shows currently in rotation. Promote a show from your queue to start watching!</p>
+      <p class="text-lounge-muted">No shows marked as watching. Promote a show from your queue to start watching!</p>
     </div>
     <% } else { %>
     <div class="grid gap-4">
@@ -266,6 +266,48 @@ async function updateEpisode(entryId) {
     </div>
     <% } %>
   </section>
+
+  <!-- In Rotation -->
+  <% if (activeRotations.length > 0) { %>
+  <%
+    const rotationShowCount = new Set(activeRotations.flatMap(r => r.members.map(m => m.watchlistEntryId))).size;
+  %>
+  <section class="space-y-5" id="rotation-section">
+    <div class="flex items-center gap-3">
+      <div class="w-3 h-3 rounded-full bg-lounge-gold"></div>
+      <h2 class="font-display text-2xl font-semibold text-lounge-cream">In Rotation</h2>
+      <span class="text-lounge-muted text-sm">(<%= rotationShowCount %> show<%= rotationShowCount === 1 ? '' : 's' %>)</span>
+    </div>
+    <p class="text-lounge-muted text-sm">These take turns on your schedule, so they are not in the queue below.</p>
+
+    <div class="grid gap-4">
+      <% activeRotations.forEach((rotation) => { %>
+      <div class="bg-lounge-surface rounded-2xl p-5 border border-lounge-border">
+        <div class="flex items-center justify-between gap-4">
+          <h3 class="font-display text-lg font-semibold text-lounge-cream"><%= rotation.name %></h3>
+          <div class="flex items-center gap-3 flex-shrink-0">
+            <span class="text-sm text-lounge-muted"><%= rotation.dayAssignments.length === 0 ? 'No day set' : rotation.dayAssignments.map(d => dayNames[d.dayOfWeek]).join(', ') %></span>
+            <a href="/rotations/<%= rotation.id %>" class="text-xs px-3 py-1.5 rounded-lg bg-lounge-card text-lounge-cream hover:bg-lounge-border transition-colors">Edit</a>
+          </div>
+        </div>
+        <ul class="mt-3 space-y-2">
+          <% rotation.members.forEach(({ watchlistEntry: entry, finished }) => { %>
+          <li class="flex items-center gap-3">
+            <span class="flex-1 min-w-0 text-lounge-cream"><%= entry.show.title %></span>
+            <% if (finished) { %>
+            <span class="text-sm text-lounge-muted">Finished</span>
+            <% } else { %>
+            <span class="text-sm text-lounge-muted">S<%= entry.currentSeason %>E<%= entry.currentEpisode %></span>
+            <%- include('../partials/plex-play', { show: entry.show, season: entry.currentSeason, episode: entry.currentEpisode }) %>
+            <% } %>
+          </li>
+          <% }) %>
+        </ul>
+      </div>
+      <% }) %>
+    </div>
+  </section>
+  <% } %>
 
   <!-- Queue -->
   <section class="space-y-5" id="queue-section">

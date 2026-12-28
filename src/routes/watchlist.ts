@@ -1,5 +1,5 @@
 // ABOUTME: Page route for the watchlist view.
-// ABOUTME: Displays watching shows and queue with management options.
+// ABOUTME: Displays watching shows, active rotations and queue with management options.
 
 import { Router, Response } from 'express';
 import { prisma } from '../lib/db';
@@ -51,11 +51,25 @@ router.get('/', async (_req, res) => {
       select: { id: true, name: true, active: true },
     });
 
+    // The queue leaves out shows in active rotations, so they are listed here
+    const activeRotations = await prisma.rotationGroup.findMany({
+      where: { active: true, members: { some: {} } },
+      include: {
+        members: {
+          include: { watchlistEntry: { include: { show: true } } },
+          orderBy: { order: 'asc' },
+        },
+        dayAssignments: { orderBy: { dayOfWeek: 'asc' } },
+      },
+      orderBy: { id: 'asc' },
+    });
+
     renderWithLayout(res, 'watchlist', {
       title: 'Watchlist',
       watching,
       queued,
       rotations,
+      activeRotations,
     });
   } catch (error) {
     console.error('Watchlist page error:', error);

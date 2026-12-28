@@ -16,6 +16,10 @@ async function seedShow(tmdbId: number, title: string, totalEpisodes = 50, entry
   return { show, entry };
 }
 
+function rotationSection(html: string): string {
+  return html.match(/<section[^>]*id="rotation-section"[\s\S]*?<\/section>/)?.[0] ?? '';
+}
+
 beforeEach(async () => {
   await prisma.scheduledEpisode.deleteMany();
   await prisma.scheduleDay.deleteMany();
@@ -25,10 +29,10 @@ beforeEach(async () => {
   await prisma.showDayAssignment.deleteMany();
   await prisma.watchlistEntry.deleteMany();
   await prisma.show.deleteMany();
-  await prisma.settings.upsert({
-    where: { id: 1 },
-    create: { id: 1, weekdayMinutes: 60, weekendMinutes: 60, schedulingMode: 'sequential' },
-    update: { weekdayMinutes: 60, weekendMinutes: 60, schedulingMode: 'sequential' },
+  // Leftover per-day minutes would override the weekday and weekend ones
+  await prisma.settings.deleteMany();
+  await prisma.settings.create({
+    data: { id: 1, weekdayMinutes: 60, weekendMinutes: 60, schedulingMode: 'sequential' },
   });
   await clearSchedule();
 });
@@ -96,6 +100,61 @@ describe('rotation flow', () => {
     const sun2 = await getScheduleForDay(new Date('2026-05-24T00:00:00.000Z'));
     expect(sun1!.episodes.map(ep => ep.show.title)).toEqual(['Queued A']);
     expect(sun2!.episodes.map(ep => ep.show.title)).toEqual(['Queued B']);
+  });
+
+  it('lists rotation shows on /watchlist by rotation, with their days and next episode', async () => {
+    const first = await seedShow(611, 'First Rotation Show', 50, 'queued');
+    const second = await seedShow(612, 'Second Rotation Show', 50, 'queued');
+    const done = await seedShow(613, 'Done Rotation Show', 50, 'finished');
+    await prisma.watchlistEntry.update({ where: { id: second.entry.id }, data: { currentEpisode: 7 } });
+    const group = await prisma.rotationGroup.create({
+      data: {
+        name: 'Weekend Mix',
+        dayAssignments: { create: [{ dayOfWeek: 5 }, { dayOfWeek: 0 }] },
+        members: {
+          create: [
+            { watchlistEntryId: second.entry.id, order: 1 },
+            { watchlistEntryId: first.entry.id, order: 0 },
+            { watchlistEntryId: done.entry.id, order: 2, finished: true },
+          ],
+        },
+      },
+    });
+
+    const page = await request(app).get('/watchlist');
+    expect(page.status).toBe(200);
+    const section = rotationSection(page.text);
+    expect(section).toContain('(3 shows)');
+    expect(section).toContain(`href="/rotations/${group.id}"`);
+    expect(section).toContain('Weekend Mix');
+    expect(section).toMatch(/Sun, Fri/);
+    expect(section.indexOf('First Rotation Show')).toBeLessThan(section.indexOf('Second Rotation Show'));
+    expect(section).toMatch(/Second Rotation Show[\s\S]*S1E7/);
+    expect(section).toMatch(/Done Rotation Show[\s\S]*Finished/);
+    expect(page.text).not.toContain('No shows currently in rotation');
+  });
+
+  it('says so on /watchlist when a rotation has no day', async () => {
+    const { entry } = await seedShow(621, 'Dayless Show', 50, 'queued');
+    await prisma.rotationGroup.create({
+      data: { name: 'No Day Mix', members: { create: { watchlistEntryId: entry.id, order: 0 } } },
+    });
+
+    const section = rotationSection((await request(app).get('/watchlist')).text);
+    expect(section).toContain('(1 show)');
+    expect(section).toContain('No day set');
+  });
+
+  it('leaves the rotation section off /watchlist when only paused or empty rotations exist', async () => {
+    const { entry } = await seedShow(631, 'Paused Show', 50, 'queued');
+    await prisma.rotationGroup.create({
+      data: { name: 'Paused Mix', active: false, members: { create: { watchlistEntryId: entry.id, order: 0 } } },
+    });
+    await prisma.rotationGroup.create({ data: { name: 'Empty Mix' } });
+
+    const page = await request(app).get('/watchlist');
+    expect(rotationSection(page.text)).toBe('');
+    expect(page.text).toContain('Paused Show');
   });
 
   it('hides queued entries from the /watchlist queue section when they are in an active rotation', async () => {
