@@ -7,8 +7,24 @@ import type { EpisodeRef } from './episodes';
 const LIST_TIMEOUT_MS = 60_000;
 const EPISODES_TIMEOUT_MS = 30_000;
 
+// Some shows are one show in Plex and several in TMDB. A part is one of those
+// TMDB shows, which numbers its seasons from 1 again.
+interface ShowPart {
+  plexTmdbId: number; // The TMDB id that Plex has for the whole show
+  tmdbId: number;
+  seasonsBefore: number;
+  episodesPerSeason: number; // Plex numbers extras after these
+}
+
+const SHOW_PARTS: ShowPart[] = [
+  // The Great British Bake Off, the Channel 4 years
+  { plexTmdbId: 34549, tmdbId: 87012, seasonsBefore: 7, episodesPerSeason: 10 },
+];
+
 export interface PlexShow {
+  id: string; // Differs between a whole show and a part of it
   ratingKey: string;
+  part?: ShowPart;
   episodeCount: number;
   watchedCount: number;
   lastViewedAt: Date | null;
@@ -112,33 +128,39 @@ export async function fetchShowsByTmdbId(signal?: AbortSignal): Promise<Map<numb
         const match = id.match(/^tmdb:\/\/(\d+)$/);
         if (!match) continue;
         const tmdbId = Number(match[1]);
-        byTmdbId.set(tmdbId, [
-          ...(byTmdbId.get(tmdbId) ?? []),
-          {
-            ratingKey: String(show.ratingKey),
-            episodeCount: Number(show.leafCount ?? 0),
-            watchedCount: Number(show.viewedLeafCount ?? 0),
-            lastViewedAt: toDate(show.lastViewedAt),
-          },
-        ]);
+        const whole: PlexShow = {
+          id: String(show.ratingKey),
+          ratingKey: String(show.ratingKey),
+          episodeCount: Number(show.leafCount ?? 0),
+          watchedCount: Number(show.viewedLeafCount ?? 0),
+          lastViewedAt: toDate(show.lastViewedAt),
+        };
+        byTmdbId.set(tmdbId, [...(byTmdbId.get(tmdbId) ?? []), whole]);
+        for (const part of SHOW_PARTS.filter((p) => p.plexTmdbId === tmdbId)) {
+          const id = `${whole.id}/${part.tmdbId}`;
+          byTmdbId.set(part.tmdbId, [...(byTmdbId.get(part.tmdbId) ?? []), { ...whole, id, part }]);
+        }
       }
     }
   }
   return byTmdbId;
 }
 
-// Regular episodes of a show. Specials (season 0) are left out.
-export async function fetchEpisodes(ratingKey: string, signal?: AbortSignal): Promise<PlexEpisode[]> {
+// Regular episodes of a show, numbered as in TMDB. Specials (season 0) are
+// left out, and so is what does not belong to the part of a show.
+export async function fetchEpisodes({ ratingKey, part }: PlexShow, signal?: AbortSignal): Promise<PlexEpisode[]> {
   const { Metadata: episodes = [] } = await plexGet(
     `/library/metadata/${encodeURIComponent(ratingKey)}/allLeaves`,
     EPISODES_TIMEOUT_MS,
     signal
   );
+  const seasonsBefore = part?.seasonsBefore ?? 0;
+  const lastEpisode = part?.episodesPerSeason ?? Infinity;
   return episodes
-    .filter((e) => Number(e.parentIndex) > 0 && Number(e.index) > 0)
+    .filter((e) => Number(e.parentIndex) > seasonsBefore && Number(e.index) > 0 && Number(e.index) <= lastEpisode)
     .map((e) => ({
       ratingKey: String(e.ratingKey),
-      season: Number(e.parentIndex),
+      season: Number(e.parentIndex) - seasonsBefore,
       episode: Number(e.index),
       watched: Number(e.viewCount ?? 0) > 0 && !e.viewOffset,
       inProgress: Number(e.viewOffset ?? 0) > 0,

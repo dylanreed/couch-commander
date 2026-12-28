@@ -563,6 +563,55 @@ describe('E2E: Plex sync', () => {
     });
   });
 
+  // Plex has all of The Great British Bake Off as one show. TMDB lists the
+  // Channel 4 years on their own, with Plex season 8 as season 1.
+  describe('The Great British Bake Off', () => {
+    const BBC = 34549;
+    const CHANNEL_4 = 87012;
+    const counts = { 1: 10, 2: 10, 3: 10, 4: 10 };
+
+    async function bakeOff(at: { season: number; episode: number }) {
+      await updateSettings({ plexSyncedAt: ago(60) });
+      const { entry } = await seedEntry({ tmdbId: CHANNEL_4, counts, plexSyncedAt: ago(60), status: 'queued', ...at });
+      const show = plexShow('100', BBC, { 3: 14, 10: 17, 11: 17 });
+      plex.state.sections[1].push(show);
+      return { entry, show };
+    }
+
+    it('moves on when the matching Plex season is watched', async () => {
+      const { entry, show } = await bakeOff({ season: 3, episode: 4 });
+      view(show, 10, 4);
+      await syncPlex();
+      expect(await position(entry.id)).toBe('S3E5 queued');
+    });
+
+    it('ignores the BBC years and the extras that Plex adds after a season', async () => {
+      const { entry, show } = await bakeOff({ season: 3, episode: 4 });
+      view(show, 3, 5);
+      view(show, 10, 12);
+      await syncPlex();
+      expect(await position(entry.id)).toBe('S3E4 queued');
+    });
+
+    it('plays the matching Plex episode', async () => {
+      await bakeOff({ season: 3, episode: 4 });
+      await syncPlex();
+      expect((await request(app).get('/watchlist')).text).toContain('%2Flibrary%2Fmetadata%2F1001004"');
+    });
+
+    it('keeps the seasons apart when both shows are on the watchlist', async () => {
+      const { entry, show } = await bakeOff({ season: 3, episode: 4 });
+      const bbc = await seedEntry({ tmdbId: BBC, counts: { 1: 6, 2: 8, 3: 10 }, plexSyncedAt: ago(60), season: 3, episode: 4 });
+      view(show, 3, 4);
+      await syncPlex();
+      expect(await position(entry.id)).toBe('S3E4 queued');
+      expect(await position(bbc.entry.id)).toBe('S3E5 watching');
+      const { text } = await request(app).get('/watchlist');
+      expect(text).toContain('%2Flibrary%2Fmetadata%2F1001004"');
+      expect(text).toContain('%2Flibrary%2Fmetadata%2F100305"');
+    });
+  });
+
   describe('Show selector of a rotation', () => {
     async function selector() {
       const group = await prisma.rotationGroup.create({ data: { name: 'Mix' } });

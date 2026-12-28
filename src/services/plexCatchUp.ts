@@ -44,7 +44,7 @@ async function fetchAllEpisodes(shows: PlexShow[], signal: AbortSignal): Promise
   // The same show in two library sections counts each episode once
   const episodes = new Map<string, PlexEpisode>();
   for (const show of shows) {
-    for (const e of await fetchEpisodes(show.ratingKey, signal)) {
+    for (const e of await fetchEpisodes(show, signal)) {
       const id = `${e.season}:${e.episode}`;
       if (!episodes.get(id)?.watched) episodes.set(id, e);
     }

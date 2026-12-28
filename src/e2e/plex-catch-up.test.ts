@@ -52,6 +52,15 @@ describe('E2E: Plex catch-up', () => {
     plex.state.sections[1].push({ ratingKey, title: 'x', guids: [`tmdb://${tmdbId}`], episodes: list });
   }
 
+  it('compares The Great British Bake Off by its Channel 4 seasons', async () => {
+    const { entry } = await seedEntry({ tmdbId: 87012, title: 'Bake Off', counts: { 1: 10, 2: 10, 3: 10 }, episode: 2 });
+    addToPlex('1', 34549, [...watched(episodes(3, 14)), ...watched(episodes(10, 3)), ...episodes(11, 10)]);
+    const page = await request(app).get('/plex/catch-up');
+    expect(rowValues(page.text)).toHaveLength(1);
+    await apply(rowValues(page.text), loadedAt(page.text));
+    expect(await position(entry.id)).toBe('S3E4 watching');
+  });
+
   it('lists the shows that differ, and changes nothing', async () => {
     const behind = await seedEntry({ tmdbId: 9001, title: '<i>Behind</i> & Co' });
     addToPlex('1', 9001, [...watched(episodes(1, 3)), ...episodes(2, 4), ...watched([{ season: 0, episode: 9 }])]);

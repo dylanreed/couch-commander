@@ -26,7 +26,7 @@ const MAX_MISSED_ANSWERS = 2;
 
 let machineIdentifier: string | null = null;
 let showsByTmdbId = new Map<number, PlexShow[]>();
-// Plex key of each episode, by show key. Read again when the episode count changes.
+// Plex key of each episode, by show id. Read again when the episode count changes.
 const episodeKeys = new Map<string, { episodeCount: number; keys: Map<string, string> }>();
 
 // Watchlist entries whose last try failed, the one tried longest ago first
@@ -42,7 +42,7 @@ function episodeId({ season, episode }: EpisodeRef): string {
 }
 
 function rememberEpisodes(show: PlexShow, episodes: PlexEpisode[]): void {
-  episodeKeys.set(show.ratingKey, {
+  episodeKeys.set(show.id, {
     episodeCount: show.episodeCount,
     keys: new Map(episodes.map((e) => [episodeId(e), e.ratingKey])),
   });
@@ -63,9 +63,9 @@ async function readRecentViews(entry: SyncEntry, shows: PlexShow[], signal: Abor
   const views: RecentViews = { watched: [], inProgressAt: null, askedPlex: false };
   for (const show of shows) {
     const wasViewed = show.lastViewedAt ? show.lastViewedAt >= since : show.watchedCount > 0;
-    if (!wasViewed && episodeKeys.get(show.ratingKey)?.episodeCount === show.episodeCount) continue;
+    if (!wasViewed && episodeKeys.get(show.id)?.episodeCount === show.episodeCount) continue;
 
-    const episodes = await fetchEpisodes(show.ratingKey, signal);
+    const episodes = await fetchEpisodes(show, signal);
     rememberEpisodes(show, episodes);
     views.askedPlex = true;
     for (const { season, episode, watched, inProgress, viewedAt } of episodes) {
@@ -235,7 +235,7 @@ export async function getPlexStatus() {
 export function plexLink(tmdbId: number, at: EpisodeRef): string | null {
   const shows = showsByTmdbId.get(tmdbId);
   if (!isPlexConfigured() || !machineIdentifier || !shows) return null;
-  const episodeKey = shows.map((show) => episodeKeys.get(show.ratingKey)?.keys.get(episodeId(at))).find(Boolean);
+  const episodeKey = shows.map((show) => episodeKeys.get(show.id)?.keys.get(episodeId(at))).find(Boolean);
   const key = encodeURIComponent(`/library/metadata/${episodeKey ?? shows[0].ratingKey}`);
   return `https://app.plex.tv/desktop/#!/server/${encodeURIComponent(machineIdentifier)}/details?key=${key}`;
 }
